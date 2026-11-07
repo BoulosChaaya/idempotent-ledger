@@ -9,11 +9,9 @@
 | Injection | The first attempt times out after 50 ms; retries use the same key; 30% of answered requests are also re-sent. |
 | Machine | HP dv6, i7-2630QM, 8 GB, Docker Compose (**laptop numbers**) |
 
-## Predicted (written before running)
+## What to look at
 
-> How many transfers are applied compared with the keys that got 201? Are replays identical?
-
-_Boulos's prediction:_
+How many transfers are applied compared with the keys that got 201? Are replays identical?
 
 ## Actual
 
@@ -31,6 +29,6 @@ _Load summary:_
 (paste the load summary)
 ```
 
-## Gap between predicted and actual (the lesson)
+## Notes (anything unexpected, and what it taught)
 
 ## Fix PR (if the audit failed)

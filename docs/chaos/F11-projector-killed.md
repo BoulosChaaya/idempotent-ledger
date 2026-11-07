@@ -9,11 +9,9 @@
 | Injection | `docker compose kill projector` at t=20 s, restarted at t=35 s. |
 | Machine | HP dv6, i7-2630QM, 8 GB, Docker Compose (**laptop numbers**) |
 
-## Predicted (written before running)
+## What to look at
 
-> Duplicates counted after the restart? Is the projection exact?
-
-_Boulos's prediction:_
+Duplicates counted after the restart? Is the projection exact?
 
 ## Actual
 
@@ -31,6 +29,6 @@ _Load summary:_
 (paste the load summary)
 ```
 
-## Gap between predicted and actual (the lesson)
+## Notes (anything unexpected, and what it taught)
 
 ## Fix PR (if the audit failed)

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # F5 — same Idempotency-Key, different amount. Expect: 422, original stands.
 SCENARIO=F05-key-reuse; source "$(dirname "$0")/lib.sh"
-predict
 fresh_stack
 API=http://127.0.0.1:3000
 acct() { curl -sS -X POST $API/accounts -H 'content-type: application/json' -d "{\"kind\":\"$1\"}" | sed -E 's/.*"id":"([0-9]+)".*/\1/'; }

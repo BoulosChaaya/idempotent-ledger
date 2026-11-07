@@ -2,7 +2,6 @@
 # F15 — relays join, leave and rejoin under load: 1 → 2 → 3, kill relay-1,
 # bring it back. Expect: ownership converges each time; never two owners (A8).
 SCENARIO=F15-join-rejoin; source "$(dirname "$0")/lib.sh"
-predict
 export DURATION_S=${DURATION_S:-60}
 fresh_stack
 docker compose up -d relay-1 projector

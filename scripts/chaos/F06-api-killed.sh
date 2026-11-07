@@ -3,7 +3,6 @@
 # Expect: clients see network errors and retry; no half-written transfer (A2);
 # no key applied twice (A3).
 SCENARIO=F06-api-killed; source "$(dirname "$0")/lib.sh"
-predict
 export DURATION_S=${DURATION_S:-60}
 fresh_stack; start_pipeline; mark_baseline; start_sampler; start_load
 at 20; docker compose kill api

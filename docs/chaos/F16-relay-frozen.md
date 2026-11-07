@@ -9,11 +9,9 @@
 | Injection | `docker compose pause relay-2` at t=15 s, unpaused at t=45 s. |
 | Machine | HP dv6, i7-2630QM, 8 GB, Docker Compose (**laptop numbers**) |
 
-## Predicted (written before running)
+## What to look at
 
-> How long until its partitions move? What does relay-2 do after unpause?
-
-_Boulos's prediction:_
+How long until its partitions move? What does relay-2 do after unpause?
 
 ## Actual
 
@@ -31,6 +29,6 @@ _Load summary:_
 (paste the load summary)
 ```
 
-## Gap between predicted and actual (the lesson)
+## Notes (anything unexpected, and what it taught)
 
 ## Fix PR (if the audit failed)

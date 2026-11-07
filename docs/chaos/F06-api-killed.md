@@ -9,11 +9,9 @@
 | Injection | `docker compose kill api` at t=20 s, restarted at t=30 s. |
 | Machine | HP dv6, i7-2630QM, 8 GB, Docker Compose (**laptop numbers**) |
 
-## Predicted (written before running)
+## What to look at
 
-> What do clients see? Any half-written transfer? Any key applied twice?
-
-_Boulos's prediction:_
+What do clients see? Any half-written transfer? Any key applied twice?
 
 ## Actual
 
@@ -31,6 +29,6 @@ _Load summary:_
 (paste the load summary)
 ```
 
-## Gap between predicted and actual (the lesson)
+## Notes (anything unexpected, and what it taught)
 
 ## Fix PR (if the audit failed)

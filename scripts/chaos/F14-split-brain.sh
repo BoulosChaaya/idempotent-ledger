@@ -4,7 +4,6 @@
 # Expect: it can never mark rows after losing the session; others republish;
 # the projector counts duplicates/early and applies each entry once, in order.
 SCENARIO=F14-split-brain; source "$(dirname "$0")/lib.sh"
-predict
 export DURATION_S=${DURATION_S:-60}
 fresh_stack; start_pipeline; mark_baseline; start_sampler; start_load
 at 10

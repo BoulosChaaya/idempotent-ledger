@@ -3,7 +3,6 @@
 # Phase A: CHAOS_LOCK_ORDER=from_to (no handler) → expect deadlocks.
 # Phase B: default sorted locks (the handler) → expect zero, all audits pass.
 SCENARIO=F01-deadlock; source "$(dirname "$0")/lib.sh"
-predict
 export WORKERS=${WORKERS:-20} ACCOUNTS=2 DURATION_S=${DURATION_S:-30}
 
 log "PHASE A: locks taken from→to (handler OFF)"

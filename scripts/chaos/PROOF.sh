@@ -3,7 +3,6 @@
 # mid-run Redpanda restarts, then a relay is killed. Audits must pass.
 # Three runs in a row, each on a fresh stack (plan Phase 4 gate).
 SCENARIO=PROOF; source "$(dirname "$0")/lib.sh"
-predict
 export WORKERS=50 DURATION_S=${DURATION_S:-90} DUP_RETRY_PCT=20
 results=()
 for run in 1 2 3; do

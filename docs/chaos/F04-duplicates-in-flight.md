@@ -9,11 +9,9 @@
 | Injection | Every new transfer is sent 5 times concurrently with one key. |
 | Machine | HP dv6, i7-2630QM, 8 GB, Docker Compose (**laptop numbers**) |
 
-## Predicted (written before running)
+## What to look at
 
-> How many apply per key? Do all 5 answers match?
-
-_Boulos's prediction:_
+How many apply per key? Do all 5 answers match?
 
 ## Actual
 
@@ -31,6 +29,6 @@ _Load summary:_
 (paste the load summary)
 ```
 
-## Gap between predicted and actual (the lesson)
+## Notes (anything unexpected, and what it taught)
 
 ## Fix PR (if the audit failed)

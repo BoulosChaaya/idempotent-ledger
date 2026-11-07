@@ -9,11 +9,9 @@
 | Injection | Kill all 3 relays at t=15 s, start them at t=40 s. |
 | Machine | HP dv6, i7-2630QM, 8 GB, Docker Compose (**laptop numbers**) |
 
-## Predicted (written before running)
+## What to look at
 
-> Do transfers keep succeeding? What happens to the outbox lag max? Does anything go missing?
-
-_Boulos's prediction:_
+Do transfers keep succeeding? What happens to the outbox lag max? Does anything go missing?
 
 ## Actual
 
@@ -31,6 +29,6 @@ _Load summary:_
 (paste the load summary)
 ```
 
-## Gap between predicted and actual (the lesson)
+## Notes (anything unexpected, and what it taught)
 
 ## Fix PR (if the audit failed)

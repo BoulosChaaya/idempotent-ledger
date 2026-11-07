@@ -9,11 +9,9 @@
 | Injection | 50 workers, 3 accounts funded with 5,000 cents each. |
 | Machine | HP dv6, i7-2630QM, 8 GB, Docker Compose (**laptop numbers**) |
 
-## Predicted (written before running)
+## What to look at
 
-> How many 409s? Does any customer balance go below 0?
-
-_Boulos's prediction:_
+How many 409s? Does any customer balance go below 0?
 
 ## Actual
 
@@ -31,6 +29,6 @@ _Load summary:_
 (paste the load summary)
 ```
 
-## Gap between predicted and actual (the lesson)
+## Notes (anything unexpected, and what it taught)
 
 ## Fix PR (if the audit failed)

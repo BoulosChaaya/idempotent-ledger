@@ -31,14 +31,6 @@ wait_until() { # description, timeout seconds, command...
   echo "FAILED: $what (after ${timeout}s)"; return 1
 }
 
-# Rule 5 of the plan: write the prediction BEFORE breaking anything.
-predict() {
-  log "PREDICT before running"
-  echo "Write down what you think will happen (send it to Claude, or put it in"
-  echo "docs/chaos/$SCENARIO.md under 'Predicted') BEFORE continuing."
-  if [[ "${SKIP_PREDICT:-0}" != 1 ]]; then read -r -p "Press Enter when it's written... " _; fi
-}
-
 # A fresh database and topic every run, so every counter means this run only.
 fresh_stack() {
   log "fresh stack (docker compose down -v, then up)"
@@ -106,7 +98,7 @@ wait_load() {
     const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
     console.log(`  keys sent ${r.keys_sent}, final ${JSON.stringify(r.final)}, retries ${JSON.stringify(r.retries)}`);
     console.log(`  replays checked ${r.replays_checked}, replay mismatches ${r.replay_mismatch}, in-flight dupe mismatches ${r.dupes_in_flight_mismatch}, gave up ${r.gave_up}`);
-    console.log(`  latency ms p50 ${r.latency_ms.p50} / p95 ${r.latency_ms.p95} / p99 ${r.latency_ms.p99} / max ${r.latency_ms.max} (laptop numbers)`);
+    console.log(`  latency ms p50 ${r.latency_ms.p50} / p95 ${r.latency_ms.p95} / p99 ${r.latency_ms.p99} / max ${r.latency_ms.max} (numbers from this machine)`);
   ' "$OUT/report.json" || echo "  (no report: load generator did not finish)"
   LOAD_RC=$rc
 }
@@ -129,6 +121,6 @@ audit() {
   if [[ "${LOAD_RC:-0}" != 0 ]]; then echo "LOAD CLIENT CHECKS FAILED (see $OUT/load.log)"; rc=1; fi
   echo
   echo "Evidence saved in $OUT/ (load.log, report.json, audit.txt, services.log)."
-  echo "Send Claude: your prediction, this audit output, and the load summary above."
+  echo "Send Claude: this audit output and the load summary above."
   return "$rc"
 }
