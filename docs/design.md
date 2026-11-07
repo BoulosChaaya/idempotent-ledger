@@ -29,8 +29,9 @@ accounts        (id, kind: customer|system, balance BIGINT, created_at)
 transfers       (id, idempotency_key UNIQUE, from_account, to_account, amount BIGINT, created_at)
 entries         (id, transfer_id, account_id, amount BIGINT)      -- +amount credit, -amount debit
 idempotency_keys(key PK, fingerprint, status_code, response_body, created_at)
-outbox          (id, event_id UUID UNIQUE, aggregate_id, payload JSONB, created_at, sent_at NULL)
-processed_events(event_id PK, processed_at)                         -- consumer side
+outbox          (id, event_id UUID UNIQUE, aggregate_id, partition, payload JSONB, created_at, sent_at NULL)
+relay_members   (relay_id PK, heartbeat_at)                         -- Phase 3
+projection tables (consumer's own role; see outbox-design.md §5)    -- Phase 4
 ```
 
 Money is `BIGINT` minor units (cents) and is never a float (see decision 0001).
@@ -68,17 +69,13 @@ Because steps 1–6 share one transaction, either everything about a transfer ex
 | F8 | Relay publishes, then crashes before setting `sent_at` (plan checkpoint) | Same event published twice | Consumer dedupes by `event_id` (F11) | Crash hook in the relay, enabled only by an env flag in chaos runs | I6 |
 | F9 | Redpanda restarts mid-run | Publishes fail | Relay retries with exponential backoff + jitter; rows stay unsent until acked (`acks=all`, idempotent producer) | `docker compose restart redpanda` under load | I6 |
 | F10 | `NOTIFY` missed (relay down when it fired) | Events sit unsent until the next transfer | Polling fallback every N seconds | Stop relay, write transfers, start relay with no new writes | I6 |
-| F11 | Consumer crashes after processing, before committing its offset | Event redelivered and applied twice | Insert into `processed_events` in the same transaction as the side effect; commit the Kafka offset only after that transaction commits | `docker compose kill consumer` under load | I6 |
+| F11 | Consumer crashes after processing, before committing its offset | Event redelivered and applied twice | Apply and record `last_seq` in one transaction; skip any event with `account_seq ≤ last_seq` (outbox-design.md §5); commit the Kafka offset only after that transaction commits | `docker compose kill consumer` under load | I6 |
 | F12 | 50 workers exceed the DB pool | Requests hang or fail unpredictably | Bounded `pg` pool with acquire timeout → 503 + `Retry-After`; client retries with the same key (safe because of F3) | 50 workers against a pool of 10 | I3 |
+| F13–F16 | Relay dies, split-brain relay, relay joins/rejoins, relay freezes | See [outbox-design.md §7](outbox-design.md) | See outbox-design.md §7 | I6 |
 
-## 6. Open decision (decided in Phase 3, before the relay is built)
+## 6. Relay ordering (decided Nov 7, 2026: option b)
 
-**Ordering with several relays.** `SKIP LOCKED` lets two relays publish rows out of order. Candidates:
-
-1. A single active relay holding a Postgres advisory lock, with a standby that takes over when the lock frees.
-2. Relays own partitions of the key space.
-
-A related issue: a transfer touches two accounts, so "partition key = account ID" needs one event per account entry, not one per transfer. This decision gets its own note.
+Relays own outbox partitions through Postgres advisory locks. Events are one per entry, keyed by account, and carry a per-account `account_seq`. The consumer applies them strictly in `account_seq` order. The full design, the split-brain argument and the rejected alternatives are in [outbox-design.md](outbox-design.md). Decision note 0006 has the summary.
 
 ## 7. Audit queries (run after every chaos run)
 
@@ -88,6 +85,10 @@ A related issue: a transfer touches two accounts, so "partition key = account ID
 - **A4** accounts where `balance ≠ SUM(entries.amount)` or customer `balance < 0` → no rows
 - **A5** `transfers` left-joined to `processed_events` via outbox → no transfer missing, no event processed twice (the PK makes the second impossible; the join proves the first)
 - **A6** `pg_stat_database.deadlocks` before vs after → unchanged
+- **A7** per account, projected balance (consumer side) = ledger balance
+- **A8** during the run, every outbox partition has at most one advisory-lock holder
+
+A5 is tightened by outbox-design.md §8: per account, the projection's `last_seq` must equal `MAX(entries.account_seq)`.
 
 ## 8. Not claimed
 
