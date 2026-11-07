@@ -29,6 +29,8 @@ jobs:
             echo "POSTGRES_SUPERUSER_PASSWORD=$(openssl rand -hex 24)"
             echo "LEDGER_MIGRATOR_PASSWORD=$(openssl rand -hex 24)"
             echo "LEDGER_APP_PASSWORD=$(openssl rand -hex 24)"
+            echo "LEDGER_RELAY_PASSWORD=$(openssl rand -hex 24)"
+            echo "LEDGER_PROJECTOR_PASSWORD=$(openssl rand -hex 24)"
             echo "DB_POOL_MAX=10"
           } > .env
 

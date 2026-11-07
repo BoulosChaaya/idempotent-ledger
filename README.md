@@ -2,12 +2,13 @@
 
 An internal money core: account-to-account transfers that never lose or duplicate a cent under retries, with settlement events streamed through Redpanda to a consumer.
 
-Status: **Phase 2 (idempotency keys)**. The failure design is in [docs/design.md](docs/design.md), and decisions are in [docs/decisions](docs/decisions).
+Status: **Phase 3a (outbox events)**: each transfer also writes one `entry.posted` event per entry to a partitioned outbox ([design](docs/outbox-design.md)). Relays come next. The failure design is in [docs/design.md](docs/design.md), and decisions are in [docs/decisions](docs/decisions).
 
 ## Run it (Docker Compose only)
 
 ```bash
 cp .env.example .env                       # then replace each password: openssl rand -hex 24
+                                           # (new roles added? recreate the DB volume: docker compose down -v)
 docker compose up -d --wait redpanda api   # postgres → migrate → api, plus redpanda
 curl http://127.0.0.1:3000/health          # {"status":"ok","db":"ok"}
 docker compose run --rm test               # integration tests against real Postgres

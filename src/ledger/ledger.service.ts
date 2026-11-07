@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
 import { PG_POOL } from '../db/db.module.js';
@@ -71,9 +72,9 @@ export class LedgerService {
   //   1 claim the idempotency key (or replay / 422)
   //   2 lock both accounts in ID order
   //   3 check funds
-  //   4 transfer + two entries + balances
+  //   4 transfer + balances/seqs + two entries
+  //   5 two outbox events + NOTIFY
   //   6 store the response against the key
-  // Step 5 (outbox row) arrives in Phase 3.
   //
   // Business outcomes (201, 404, 409) are STORED, so a retry with the same key
   // gets the same answer even if balances have changed since. Malformed input
@@ -95,7 +96,7 @@ export class LedgerService {
       const claim = await claimKey(tx, cmd.idempotencyKey, print);
       if (claim.kind === 'replay') return { ...claim.response, replayed: true };
 
-      // Steps 2–4
+      // Steps 2–5
       const response = await applyTransfer(tx, cmd);
 
       // Step 6
@@ -105,7 +106,7 @@ export class LedgerService {
   }
 }
 
-// Steps 2–4. Returns the response to store; throws only for transient failures.
+// Steps 2–5. Returns the response to store; throws only for transient failures.
 async function applyTransfer(tx: PoolClient, cmd: TransferCommand): Promise<StoredResponse> {
   // Step 2: lock both rows, sorted by ID, never from→to, so A→B and B→A
   // take the locks in the same order and can't deadlock (F1, I7, decision 0004).
@@ -130,7 +131,10 @@ async function applyTransfer(tx: PoolClient, cmd: TransferCommand): Promise<Stor
     };
   }
 
-  // Step 4
+  // Step 4: the transfer row, then both balance updates. Each update also
+  // bumps that account's entry_seq and returns the new values, so each entry
+  // gets its gapless per-account number (outbox-design.md §2). The row locks
+  // from step 2 are still held, so no other transfer can take a number in between.
   const amount = cmd.amount.toString();
   const { rows } = await tx.query<Transfer>(
     `INSERT INTO transfers (idempotency_key, from_account, to_account, amount)
@@ -141,17 +145,76 @@ async function applyTransfer(tx: PoolClient, cmd: TransferCommand): Promise<Stor
   );
   const transfer = rows[0]!;
 
+  const debit = await postToAccount(tx, from.id, `-${amount}`);
+  const credit = await postToAccount(tx, to.id, amount);
+
   await tx.query(
-    `INSERT INTO entries (transfer_id, account_id, amount) VALUES ($1, $2, -$4::bigint), ($1, $3, $4::bigint)`,
-    [transfer.id, from.id, to.id, amount],
+    `INSERT INTO entries (transfer_id, account_id, amount, account_seq)
+     VALUES ($1, $2, $3::bigint, $4), ($1, $5, $6::bigint, $7)`,
+    [transfer.id, from.id, debit.amount, debit.seq, to.id, credit.amount, credit.seq],
   );
-  await tx.query(`UPDATE accounts SET balance = balance - $2::bigint WHERE id = $1`, [from.id, amount]);
-  await tx.query(`UPDATE accounts SET balance = balance + $2::bigint WHERE id = $1`, [to.id, amount]);
+
+  // Step 5: one outbox event per entry, keyed by account (outbox-design.md §2).
+  // Same transaction, so an event exists if and only if its entry does.
+  await insertEvents(tx, transfer, [debit, credit]);
 
   // Stored as JSON text (migration 0002), so created_at becomes the same ISO
   // string and key order a fresh response serializes to: replays are
   // byte-identical on the wire.
   return { status: 201, body: transfer };
+}
+
+interface Posting {
+  accountId: string;
+  amount: string; // signed cents
+  seq: string; // this entry's account_seq
+  balanceAfter: string;
+}
+
+async function postToAccount(tx: PoolClient, accountId: string, signedAmount: string): Promise<Posting> {
+  const { rows } = await tx.query<{ seq: string; balance: string }>(
+    `UPDATE accounts SET balance = balance + $2::bigint, entry_seq = entry_seq + 1
+     WHERE id = $1 RETURNING entry_seq::text AS seq, balance::text`,
+    [accountId, signedAmount],
+  );
+  const row = rows[0]!;
+  return { accountId, amount: signedAmount, seq: row.seq, balanceAfter: row.balance };
+}
+
+// The event schema the relays publish and the projector consumes
+// (outbox-design.md §2). All numbers are decimal strings (decision 0001).
+export interface EntryPostedEvent {
+  event_id: string;
+  event_type: 'entry.posted';
+  transfer_id: string;
+  account_id: string;
+  account_seq: string;
+  amount: string;
+  balance_after: string;
+  created_at: string;
+}
+
+async function insertEvents(tx: PoolClient, transfer: Transfer, postings: Posting[]): Promise<void> {
+  for (const p of postings) {
+    const event: EntryPostedEvent = {
+      event_id: randomUUID(),
+      event_type: 'entry.posted',
+      transfer_id: transfer.id,
+      account_id: p.accountId,
+      account_seq: p.seq,
+      amount: p.amount,
+      balance_after: p.balanceAfter,
+      created_at: transfer.created_at.toISOString(),
+    };
+    await tx.query(
+      `INSERT INTO outbox (event_id, aggregate_id, event_type, payload) VALUES ($1, $2, $3, $4)`,
+      [event.event_id, event.account_id, event.event_type, JSON.stringify(event)],
+    );
+  }
+  // Wakes the relays. Postgres delivers NOTIFY only when this transaction
+  // commits, and never if it rolls back, so relays are never woken for events
+  // that don't exist. Polling catches any missed notification (F10).
+  await tx.query(`NOTIFY outbox`);
 }
 
 // One SELECT ... FOR UPDATE per row, in ascending ID order. Separate statements
