@@ -2,7 +2,7 @@
 
 Status: draft for review · Phase 0 gate (plan Phase 3: "one-page design with every failure case and what handles it")
 
-This doc is the contract for the project. Every failure the ledger claims to survive is a row in the table below. Each row becomes one chaos PR (break it, record predicted vs actual) and, where needed, one fix PR. A failure not in this table is not claimed.
+This doc is the contract for the project. Every failure the ledger claims to survive is a row in the table below. Each row becomes one chaos PR (break it on the laptop, record what happened) and, where needed, one fix PR. A failure not in this table is not claimed.
 
 ## 1. What it is
 

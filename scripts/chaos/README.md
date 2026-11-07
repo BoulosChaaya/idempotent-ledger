@@ -2,11 +2,10 @@
 
 One script per failure the ledger claims to survive (docs/design.md §5, outbox-design.md §7). Each one:
 
-1. **pauses for your prediction** (plan Rule 5; `SKIP_PREDICT=1` skips it),
-2. starts a **fresh stack** (`down -v`), so every counter belongs to this run,
-3. runs the **load generator** (50 workers by default, retrying with the same keys),
-4. **injects the fault** at fixed times,
-5. **audits** A1–A8 and saves evidence in `chaos-runs/<run id>/`.
+1. starts a **fresh stack** (`down -v`), so every counter belongs to this run,
+2. runs the **load generator** (50 workers by default, retrying with the same keys),
+3. **injects the fault** at fixed times,
+4. **audits** A1–A8 and saves evidence in `chaos-runs/<run id>/`.
 
 The exit code is 0 only if every audit passes. Results go into `docs/chaos/<scenario>.md`, one PR per scenario.
 
@@ -20,7 +19,7 @@ The exit code is 0 only if every audit passes. Results go into `docs/chaos/<scen
 | F06-api-killed.sh | API SIGKILL mid-load | 3 |
 | F07-relays-down.sh | all relays down for 25 s | 3 |
 | F08-crash-after-publish.sh | relay dies between publish and mark | 3 |
-| F09-redpanda-restart.sh | broker restart under load | 3 |
+| F09-redpanda-restart.sh | broker down 20 s under load | 3 |
 | F10-missed-notify.sh | no LISTEN, polling only | 2 |
 | F11-projector-killed.sh | consumer SIGKILL, offsets uncommitted | 3 |
 | F12-pool-exhausted.sh | 50 workers, 2 DB connections | 2 |
@@ -30,6 +29,6 @@ The exit code is 0 only if every audit passes. Results go into `docs/chaos/<scen
 | F16-relay-frozen.sh | relay paused with connection open | 3 |
 | PROOF.sh | plan proof, 3 runs in a row | 15 |
 
-Tuning knobs (env): `WORKERS`, `DURATION_S`, `ACCOUNTS`, `TIMEOUT_MS`, `FIRST_ATTEMPT_TIMEOUT_MS`, `DUP_RETRY_PCT`, `DUPES_IN_FLIGHT`, `FUNDING`, `SKIP_PREDICT`.
+Tuning knobs (env): `WORKERS`, `DURATION_S`, `ACCOUNTS`, `TIMEOUT_MS`, `FIRST_ATTEMPT_TIMEOUT_MS`, `DUP_RETRY_PCT`, `DUPES_IN_FLIGHT`, `FUNDING`.
 
 Chaos flags (`src/chaos/flags.ts`) are off unless a script sets them: `CHAOS_LOCK_ORDER=from_to` (F01), `CHAOS_CRASH_AFTER_PUBLISH=N` (F08), `CHAOS_NO_LISTEN=1` (F10). A service running with one logs `CHAOS_FLAGS_ON` at startup.

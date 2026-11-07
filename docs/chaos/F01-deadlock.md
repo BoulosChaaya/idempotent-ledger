@@ -9,11 +9,9 @@
 | Injection | Phase A runs the API with `CHAOS_LOCK_ORDER=from_to`, 20 workers on only 2 accounts. Phase B repeats it with sorted locks. |
 | Machine | HP dv6, i7-2630QM, 8 GB, Docker Compose (**laptop numbers**) |
 
-## Predicted (written before running)
+## What to look at
 
-> What happens to deadlocks, throughput, latency and correctness in phase A? And in phase B?
-
-_Boulos's prediction:_
+What happens to deadlocks, throughput, latency and correctness in phase A? And in phase B?
 
 ## Actual
 
@@ -31,6 +29,6 @@ _Load summary:_
 (paste the load summary)
 ```
 
-## Gap between predicted and actual (the lesson)
+## Notes (anything unexpected, and what it taught)
 
 ## Fix PR (if the audit failed)

@@ -9,11 +9,9 @@
 | Injection | curl: 100 cents, then 999 cents with the same key. |
 | Machine | HP dv6, i7-2630QM, 8 GB, Docker Compose (**laptop numbers**) |
 
-## Predicted (written before running)
+## What to look at
 
-> Status of the second call? Final balance?
-
-_Boulos's prediction:_
+Status of the second call? Final balance?
 
 ## Actual
 
@@ -31,6 +29,6 @@ _Load summary:_
 (paste the load summary)
 ```
 
-## Gap between predicted and actual (the lesson)
+## Notes (anything unexpected, and what it taught)
 
 ## Fix PR (if the audit failed)

@@ -95,10 +95,9 @@ docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}'
 ## Part 5: Chaos scenarios
 
 ### How each scenario works
-1. **On your phone, send Claude your prediction first** (plan Rule 5). The script also pauses for it; press Enter to continue.
-2. Run the script. It wipes the stack, starts it fresh, runs load, breaks something on a timer, then audits.
-3. At the end it prints `AUDIT PASSED` or `AUDIT FAILED: N check(s)`. **Send Claude the audit block and the load summary** (the 3 lines after `wait for load to finish`). Claude writes them into `docs/chaos/<scenario>.md` and opens that scenario's PR.
-4. Evidence stays on your laptop in `chaos-runs/<run id>/`. If something fails, Claude may ask for `services.log` from there.
+1. Run the script. It wipes the stack, starts it fresh, runs load, breaks something on a timer, then audits. No input needed while it runs.
+2. At the end it prints `AUDIT PASSED` or `AUDIT FAILED: N check(s)`. **Send Claude the audit block and the load summary** (the 3 lines after `wait for load to finish`). Claude writes them into `docs/chaos/<scenario>.md` and opens that scenario's PR.
+3. Evidence stays on your laptop in `chaos-runs/<run id>/`. If something fails, Claude may ask for `services.log` from there.
 
 ### Suggested order (stop whenever time runs out; any order works)
 
@@ -131,6 +130,7 @@ docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}'
 **Expected at the end:** `run 1 PASSED`, `run 2 PASSED`, `run 3 PASSED`.
 
 ### Things to watch while a scenario runs
+- **F09:** Redpanda is down for 20 s, longer than the relays' 10 s send timeout, so expect `publish_failed log lines` > 0 and still `AUDIT PASSED`.
 - **F13, F16:** the scripts print `takeover took Ns`. That's your failover time. F16 is designed to be about 15 s.
 - **F01:** phase A is *supposed* to fail audit A6. The verdict is the final `F01 RESULT`.
 - **F08, F11, F14:** look for `projector duplicate` > 0 in the evidence lines. Seeing duplicates and still passing is the proof.

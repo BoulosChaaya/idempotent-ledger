@@ -6,14 +6,12 @@
 | Handler claimed | Relay retries with backoff; nothing marked until acked |
 | Invariants / audits | I6, A5, A7 |
 | Script | [`scripts/chaos/F09-redpanda-restart.sh`](../../scripts/chaos/F09-redpanda-restart.sh) |
-| Injection | `docker compose restart redpanda` at t=20 s. |
+| Injection | `docker compose stop redpanda` at t=20 s, `start` at t=40 s (longer than the producer's 10 s timeout). |
 | Machine | HP dv6, i7-2630QM, 8 GB, Docker Compose (**laptop numbers**) |
 
-## Predicted (written before running)
+## What to look at
 
-> Do API transfers fail? Is anything lost or doubled downstream? How long do relays need to recover?
-
-_Boulos's prediction:_
+Do API transfers fail? Is anything lost or doubled downstream? How long do relays need to recover?
 
 ## Actual
 
@@ -31,6 +29,6 @@ _Load summary:_
 (paste the load summary)
 ```
 
-## Gap between predicted and actual (the lesson)
+## Notes (anything unexpected, and what it taught)
 
 ## Fix PR (if the audit failed)

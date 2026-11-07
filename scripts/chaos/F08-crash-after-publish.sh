@@ -3,7 +3,6 @@
 # (plan checkpoint). Expect: that batch is published again by whoever owns the
 # partition next; the projector counts duplicates and applies each entry once.
 SCENARIO=F08-crash-after-publish; source "$(dirname "$0")/lib.sh"
-predict
 export DURATION_S=${DURATION_S:-45}
 fresh_stack; start_pipeline; mark_baseline; start_sampler
 CHAOS_CRASH_AFTER_PUBLISH=5 docker compose up -d --no-deps --force-recreate relay-2

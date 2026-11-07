@@ -3,7 +3,6 @@
 # Expect: transfers keep committing; events wait in the outbox; after restart
 # everything drains and the projection matches (A5, A7). Watch outbox lag max.
 SCENARIO=F07-relays-down; source "$(dirname "$0")/lib.sh"
-predict
 export DURATION_S=${DURATION_S:-60}
 fresh_stack; start_pipeline; mark_baseline; start_sampler; start_load
 at 15; docker compose kill relay-1 relay-2 relay-3

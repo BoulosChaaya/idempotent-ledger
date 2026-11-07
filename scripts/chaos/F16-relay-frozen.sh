@@ -3,7 +3,6 @@
 # Expect: Postgres ends its idle session after ~15 s (idle_session_timeout),
 # survivors take over; on unpause relay-2 finds its session gone and rejoins.
 SCENARIO=F16-relay-frozen; source "$(dirname "$0")/lib.sh"
-predict
 export DURATION_S=${DURATION_S:-70}
 fresh_stack; start_pipeline; mark_baseline; start_sampler; start_load
 at 15; docker compose pause relay-2; T=$(date +%s)

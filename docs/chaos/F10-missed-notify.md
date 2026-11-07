@@ -9,11 +9,9 @@
 | Injection | Relays run with `CHAOS_NO_LISTEN=1`. |
 | Machine | HP dv6, i7-2630QM, 8 GB, Docker Compose (**laptop numbers**) |
 
-## Predicted (written before running)
+## What to look at
 
-> Does everything still arrive? Outbox lag p50 compared with a normal run?
-
-_Boulos's prediction:_
+Does everything still arrive? Outbox lag p50 compared with a normal run?
 
 ## Actual
 
@@ -31,6 +29,6 @@ _Load summary:_
 (paste the load summary)
 ```
 
-## Gap between predicted and actual (the lesson)
+## Notes (anything unexpected, and what it taught)
 
 ## Fix PR (if the audit failed)

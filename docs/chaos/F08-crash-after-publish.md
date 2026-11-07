@@ -9,11 +9,9 @@
 | Injection | relay-2 runs with `CHAOS_CRASH_AFTER_PUBLISH=5` and exits after its 5th batch. |
 | Machine | HP dv6, i7-2630QM, 8 GB, Docker Compose (**laptop numbers**) |
 
-## Predicted (written before running)
+## What to look at
 
-> What happens downstream to the batch that was published but not marked?
-
-_Boulos's prediction:_
+What happens downstream to the batch that was published but not marked?
 
 ## Actual
 
@@ -31,6 +29,6 @@ _Load summary:_
 (paste the load summary)
 ```
 
-## Gap between predicted and actual (the lesson)
+## Notes (anything unexpected, and what it taught)
 
 ## Fix PR (if the audit failed)

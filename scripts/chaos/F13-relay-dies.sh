@@ -3,7 +3,6 @@
 # 4 partitions within ~1-2 s (6/6), then 4/4/4 again; no partition ever has two
 # owners (A8); everything delivered once (A5, A7).
 SCENARIO=F13-relay-dies; source "$(dirname "$0")/lib.sh"
-predict
 export DURATION_S=${DURATION_S:-60}
 fresh_stack; start_pipeline; mark_baseline; start_sampler; start_load
 at 20; docker compose kill relay-2; T=$(date +%s)
