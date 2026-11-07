@@ -2,7 +2,7 @@
 
 An internal money core: account-to-account transfers that never lose or duplicate a cent under retries, with settlement events streamed through Redpanda to a consumer.
 
-Status: **Phase 3b (relays)**: each transfer writes one `entry.posted` event per entry to a partitioned outbox, and three relays publish it to Redpanda (`ledger.entries`), each owning a share of the 12 partitions ([design](docs/outbox-design.md)). The failure design is in [docs/design.md](docs/design.md), and decisions are in [docs/decisions](docs/decisions).
+Status: **Phase 4 (projector)**: each transfer writes one `entry.posted` event per entry to a partitioned outbox; three relays publish them to Redpanda (`ledger.entries`); a projector rebuilds every balance from events alone, applying each account strictly in sequence ([design](docs/outbox-design.md)). The failure design is in [docs/design.md](docs/design.md), and decisions are in [docs/decisions](docs/decisions).
 
 ## Run it (Docker Compose only)
 
@@ -12,7 +12,7 @@ cp .env.example .env                       # then replace each password: openssl
 docker compose up -d --wait redpanda api   # postgres → migrate → api, plus redpanda
 curl http://127.0.0.1:3000/health          # {"status":"ok","db":"ok"}
 docker compose run --rm test               # integration tests (before relays: they need the partitions free)
-./scripts/e2e-relays.sh                    # 3 relays up, 21 transfers, outbox drains
+./scripts/e2e-pipeline.sh                  # relays + projector up, 21 transfers, projection = ledger
 docker compose down                        # add -v to also delete data
 ```
 
