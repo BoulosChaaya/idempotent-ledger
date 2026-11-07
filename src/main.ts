@@ -1,0 +1,20 @@
+import 'reflect-metadata';
+import { NestFactory } from '@nestjs/core';
+import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
+import { AppModule } from './app.module.js';
+import { loadConfig } from './config.js';
+
+async function bootstrap(): Promise<void> {
+  const config = loadConfig();
+  const app = await NestFactory.create<NestFastifyApplication>(
+    AppModule,
+    // bodyLimit: transfers are tiny JSON; reject anything large early.
+    new FastifyAdapter({ bodyLimit: 16 * 1024 }),
+  );
+  // Runs onApplicationShutdown hooks (closes the pg pool) on SIGTERM/SIGINT.
+  app.enableShutdownHooks();
+  // 0.0.0.0 inside the container; Compose publishes it only on 127.0.0.1.
+  await app.listen(config.port, '0.0.0.0');
+}
+
+void bootstrap();

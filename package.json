@@ -1,0 +1,32 @@
+{
+  "name": "idempotent-ledger",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Idempotent double-entry ledger with a transactional outbox",
+  "license": "UNLICENSED",
+  "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/main.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@nestjs/common": "12.4.0",
+    "@nestjs/core": "12.4.0",
+    "@nestjs/platform-fastify": "12.4.0",
+    "pg": "8.23.1",
+    "reflect-metadata": "0.2.2",
+    "rxjs": "7.8.2"
+  },
+  "devDependencies": {
+    "@types/node": "22",
+    "@types/pg": "8.23.1",
+    "dbmate": "2.37.0",
+    "typescript": "7.0.2",
+    "vitest": "5.1.0"
+  }
+}

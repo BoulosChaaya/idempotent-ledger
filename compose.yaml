@@ -1,0 +1,95 @@
+# One command runs the whole stack, on the laptop and in CI:
+#   docker compose up -d --wait redpanda api   # starts postgres + migrate first
+#   docker compose run --rm test           # integration tests
+# Only the API is published, and only on 127.0.0.1 (design.md §9).
+
+name: idempotent-ledger
+
+x-app-db-url: &app_db_url postgres://ledger_app:${LEDGER_APP_PASSWORD:?set in .env}@postgres:5432/ledger?sslmode=disable
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?set in .env}
+      # Read only by db/init/00-roles.sh on first start.
+      LEDGER_MIGRATOR_PASSWORD: ${LEDGER_MIGRATOR_PASSWORD:?set in .env}
+      LEDGER_APP_PASSWORD: ${LEDGER_APP_PASSWORD:?set in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # -h 127.0.0.1 forces TCP. During first-time init Postgres listens on
+      # the unix socket only, so a socket check would report "ready" before
+      # the roles and database exist.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d ledger"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v26.2.5
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --memory=1G
+      - --kafka-addr=internal://0.0.0.0:9092
+      - --advertise-kafka-addr=internal://redpanda:9092
+    volumes:
+      - redpanda:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  migrate:
+    build:
+      context: .
+      target: dev
+    # --wait: retry until Postgres accepts connections.
+    # --no-dump-schema: dbmate would otherwise need pg_dump in this image.
+    command: ["pnpm", "exec", "dbmate", "--wait", "--no-dump-schema", "up"]
+    environment:
+      DATABASE_URL: postgres://ledger_migrator:${LEDGER_MIGRATOR_PASSWORD:?set in .env}@postgres:5432/ledger?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      target: runtime
+    environment:
+      DATABASE_URL: *app_db_url
+      DB_POOL_MAX: ${DB_POOL_MAX:-10}
+      PORT: "3000"
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  test:
+    profiles: ["test"]
+    build:
+      context: .
+      target: dev
+    command: ["pnpm", "test"]
+    environment:
+      DATABASE_URL: *app_db_url
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:
+  redpanda:
