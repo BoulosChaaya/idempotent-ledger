@@ -12,9 +12,11 @@
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/main.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "start:relay": "node dist/relay/main.js"
   },
   "dependencies": {
+    "@confluentinc/kafka-javascript": "1.11.0",
     "@nestjs/common": "12.4.0",
     "@nestjs/core": "12.4.0",
     "@nestjs/platform-fastify": "12.4.0",
@@ -31,5 +33,10 @@
     "dbmate": "2.37.0",
     "typescript": "7.0.2",
     "vitest": "5.1.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "@confluentinc/kafka-javascript"
+    ]
   }
 }

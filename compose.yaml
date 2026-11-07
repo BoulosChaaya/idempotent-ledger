@@ -1,6 +1,8 @@
 # One command runs the whole stack, on the laptop and in CI:
-#   docker compose up -d --wait redpanda api   # starts postgres + migrate first
-#   docker compose run --rm test           # integration tests
+#   docker compose up -d --wait redpanda api      # postgres → migrate → api
+#   docker compose run --rm test                  # integration tests (run BEFORE relays:
+#                                                 #  the relay tests need the partitions free)
+#   docker compose up -d relay-1 relay-2 relay-3  # outbox → Redpanda
 # Only the API is published, and only on 127.0.0.1 (design.md §9).
 
 name: idempotent-ledger
@@ -48,6 +50,20 @@ services:
       timeout: 5s
       retries: 30
 
+  # Creates the events topic once: 12 partitions, like the outbox (not required
+  # to match, but it keeps the mental model simple). Exits 0 if it already exists.
+  topics:
+    image: docker.redpanda.com/redpandadata/redpanda:v26.2.5
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        rpk topic create ledger.entries --partitions 12 --replicas 1 -X brokers=redpanda:9092
+        || rpk topic describe ledger.entries -X brokers=redpanda:9092
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    restart: "no"
+
   migrate:
     build:
       context: .
@@ -81,6 +97,35 @@ services:
       timeout: 3s
       retries: 20
 
+  # Outbox relays (outbox-design.md). Three instances, named so chaos tests can
+  # target one: `docker compose kill relay-2`, `docker compose pause relay-2`.
+  # restart "no": a killed relay stays down until a chaos script brings it back.
+  relay-1: &relay
+    build:
+      context: .
+      target: runtime
+    command: ["node", "dist/relay/main.js"]
+    environment: &relay_env
+      RELAY_ID: relay-1
+      DATABASE_URL: *relay_db_url
+      KAFKA_BROKERS: redpanda:9092
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      topics:
+        condition: service_completed_successfully
+    restart: "no"
+  relay-2:
+    <<: *relay
+    environment:
+      <<: *relay_env
+      RELAY_ID: relay-2
+  relay-3:
+    <<: *relay
+    environment:
+      <<: *relay_env
+      RELAY_ID: relay-3
+
   test:
     profiles: ["test"]
     build:
@@ -90,8 +135,11 @@ services:
     environment:
       DATABASE_URL: *app_db_url
       RELAY_DATABASE_URL: *relay_db_url
+      KAFKA_BROKERS: redpanda:9092
     depends_on:
       migrate:
+        condition: service_completed_successfully
+      topics:
         condition: service_completed_successfully
 
 volumes:
