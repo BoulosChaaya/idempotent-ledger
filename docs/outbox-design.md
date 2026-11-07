@@ -39,7 +39,7 @@ A transfer writes two entries, so it writes **two outbox rows**: one for the deb
 
 - **12 outbox partitions.** `outbox.partition` is a generated column, `hash(account_id) mod 12`, computed by Postgres. The app can't get it wrong.
 - **Ownership = a Postgres advisory lock.** A relay owns partition *p* while its session holds `pg_try_advisory_lock(<namespace>, p)`. Advisory locks are exclusive: two sessions can't hold the same one. They are also tied to the session, so when a relay's connection dies, Postgres releases its partitions automatically.
-- **Membership.** Every relay upserts a heartbeat into `relay_members` every 2 s. Live relays are those heard from in the last 10 s, and each relay's fair share is `ceil(12 / live)`.
+- **Membership** (changed in Phase 3b, decision 0007). Each relay holds a membership advisory lock keyed by its own backend pid. Live relays are counted from `pg_locks`, so a relay that dies or freezes drops out the instant Postgres ends its session; there's no heartbeat timeout to wait for. Each relay's fair share is `ceil(12 / live)`. `relay_members` remains, but only as an informational "who is up, last seen" table.
 - **Rebalancing, every 1 s per relay:**
   - Above the fair share: release the highest-numbered partitions, but only between batches, never mid-batch.
   - Below the fair share: try to take free partitions.
@@ -97,7 +97,7 @@ The consumer applies in `account_seq` order, so an early e3 is skipped, and e3 a
 
 | ID | Failure | Handler | Chaos injection |
 |---|---|---|---|
-| F13 | A relay dies | Its session ends, Postgres frees its advisory locks, and the others take its partitions on their next 1 s rebalance | `docker compose kill relay-2` under load |
+| F13 | A relay dies | Its session ends and Postgres frees its partition and membership locks; the others see one fewer live relay and take its partitions on their next 1 s rebalance | `docker compose kill relay-2` under load |
 | F14 | A relay is cut off but keeps publishing (split brain) | Fencing: it can't mark sent without its session. The consumer applies only `last_seq + 1` | A relay test hook drops its DB connection mid-batch while publishes continue |
 | F15 | A relay joins or rejoins | Fair-share rebalance; every partition has exactly one owner at all times | Start with 1 relay, scale to 3, kill one, restart it; check `pg_locks` each second |
 | F16 | A relay freezes with its connection open | Postgres `idle_session_timeout = 15s` on the relay role. A healthy relay queries at least every 1 s, so only a frozen one is cut off, and its locks free up | `docker compose pause relay-2` for 30 s, then unpause |
@@ -118,7 +118,7 @@ Detection bounds (laptop numbers, measured in the chaos PRs):
 
 - `accounts.entry_seq BIGINT NOT NULL DEFAULT 0`; `entries.account_seq BIGINT NOT NULL`; `UNIQUE (account_id, account_seq)`
 - `outbox.partition SMALLINT GENERATED ALWAYS AS (...) STORED`, plus an index on unsent rows by `(partition, id)`
-- `relay_members (relay_id TEXT PK, heartbeat_at TIMESTAMPTZ)`
+- `relay_members (relay_id TEXT PK, heartbeat_at TIMESTAMPTZ)`: informational since Phase 3b; membership is the lock (decision 0007)
 - Role `ledger_relay`: SELECT on `outbox`, UPDATE of `sent_at` only, read/write on `relay_members`, `idle_session_timeout = 15s`
 - Role `ledger_projector`: read/write on its own projection tables only, with **no access** to ledger tables
 
