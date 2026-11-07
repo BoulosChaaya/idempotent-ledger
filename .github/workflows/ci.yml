@@ -16,7 +16,7 @@ concurrency:
 jobs:
   stack:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       # Pinned to a commit SHA, not a tag: tags can be moved to other code.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -35,7 +35,7 @@ jobs:
           } > .env
 
       - name: Build images
-        run: docker compose --profile test build
+        run: docker compose --profile test --profile chaos build
 
       - name: Typecheck
         run: docker compose run --rm --no-deps test pnpm typecheck
@@ -58,10 +58,30 @@ jobs:
       - name: Pipeline end to end (3 relays + projector, HTTP transfers, A5/A7)
         run: ./scripts/e2e-pipeline.sh
 
+      # Proves the chaos harness itself works on Docker before it's used on the
+      # laptop. Short runs, CI numbers: the real evidence comes from the laptop.
+      - name: Chaos harness smoke (F13 relay dies, F09 Redpanda restart)
+        env:
+          SKIP_PREDICT: "1"
+          DURATION_S: "30"
+          WORKERS: "20"
+        run: |
+          ./scripts/chaos/F13-relay-dies.sh
+          ./scripts/chaos/F09-redpanda-restart.sh
+
+      - name: Upload chaos evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: chaos-runs
+          path: chaos-runs/
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Logs on failure
         if: failure()
         run: docker compose logs --no-color
 
       - name: Tear down
         if: always()
-        run: docker compose --profile test down -v
+        run: docker compose --profile test --profile chaos down -v

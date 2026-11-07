@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { chaos } from '../chaos/flags.js';
 import { fairShare, holdsPartitionLock, MEMBER_LOCK_NS, PARTITION_COUNT, PARTITION_LOCK_NS } from './partitions.js';
 import type { OutboxRow, Publisher } from './publisher.js';
 
@@ -64,6 +65,7 @@ export class Relay {
   private wake: (() => void) | null = null;
   private lastRebalance = 0;
   private publishAttempt = 0;
+  private batchesPublished = 0;
 
   private readonly batchSize: number;
   private readonly pollMs: number;
@@ -181,7 +183,8 @@ export class Relay {
     // relay drops out the moment Postgres ends its session: no heartbeat
     // timeout to wait for (decision 0007).
     await client.query(`SELECT pg_advisory_lock($1, $2)`, [MEMBER_LOCK_NS, this.sessionPid]);
-    await client.query(`LISTEN outbox`);
+    // chaos.noListen (F10 scenario only): rely on polling alone.
+    if (!chaos.noListen) await client.query(`LISTEN outbox`);
     // Informational only (dashboards, debugging): who is up and since when.
     await client.query(
       `INSERT INTO relay_members (relay_id) VALUES ($1)
@@ -290,6 +293,14 @@ export class Relay {
     }
 
     await this.opts.hooks?.afterPublish?.(p, rows, this.sessionPid);
+
+    // chaos.crashAfterPublishBatch (F8 scenario only): die between publish and
+    // mark, the exact gap the outbox's at-least-once guarantee is about.
+    this.batchesPublished++;
+    if (chaos.crashAfterPublishBatch > 0 && this.batchesPublished === chaos.crashAfterPublishBatch) {
+      this.log('CHAOS_CRASH_AFTER_PUBLISH', { partition: p, rows: rows.length });
+      process.exit(137);
+    }
 
     // 3. Mark, on the same session, fenced by the lock again. If the session
     //    died, this throws and the loop resets. If it lives but lost the lock,

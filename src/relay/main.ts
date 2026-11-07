@@ -3,6 +3,7 @@
 // startup time and memory without adding anything.
 
 import { hostname } from 'node:os';
+import { announceChaos } from '../chaos/flags.js';
 import { KafkaPublisher } from './publisher.js';
 import { Relay } from './relay.js';
 
@@ -14,6 +15,7 @@ function required(name: string): string {
 
 async function main(): Promise<void> {
   const relayId = process.env.RELAY_ID || hostname();
+  announceChaos(relayId);
   const relay = new Relay({
     relayId,
     databaseUrl: required('DATABASE_URL'),

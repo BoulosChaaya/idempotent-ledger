@@ -87,6 +87,8 @@ services:
       DATABASE_URL: *app_db_url
       DB_POOL_MAX: ${DB_POOL_MAX:-10}
       PORT: "3000"
+      # Chaos flag, empty = off (src/chaos/flags.ts). Set only by scripts/chaos/F01.
+      CHAOS_LOCK_ORDER: ${CHAOS_LOCK_ORDER:-}
     ports:
       - "127.0.0.1:3000:3000"
     depends_on:
@@ -110,6 +112,10 @@ services:
       RELAY_ID: relay-1
       DATABASE_URL: *relay_db_url
       KAFKA_BROKERS: redpanda:9092
+      # Chaos flags, empty/0 = off (src/chaos/flags.ts). Scenarios set them when
+      # recreating ONE relay: CHAOS_X=1 docker compose up -d --force-recreate relay-2
+      CHAOS_CRASH_AFTER_PUBLISH: ${CHAOS_CRASH_AFTER_PUBLISH:-0}
+      CHAOS_NO_LISTEN: ${CHAOS_NO_LISTEN:-}
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -143,6 +149,21 @@ services:
         condition: service_completed_successfully
       topics:
         condition: service_completed_successfully
+    restart: "no"
+
+  # Chaos load generator (src/chaos/load.ts), only with --profile chaos.
+  # Scripts pass its settings with -e; see scripts/chaos/lib.sh start_load.
+  load:
+    profiles: ["chaos"]
+    build:
+      context: .
+      target: runtime
+    command: ["node", "dist/chaos/load.js"]
+    environment:
+      API_URL: http://api:3000
+    depends_on:
+      api:
+        condition: service_healthy
     restart: "no"
 
   test:

@@ -2,10 +2,12 @@ import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
 import { AppModule } from './app.module.js';
+import { announceChaos } from './chaos/flags.js';
 import { loadConfig } from './config.js';
 
 async function bootstrap(): Promise<void> {
   const config = loadConfig();
+  announceChaos('api');
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
     // bodyLimit: transfers are tiny JSON; reject anything large early.
