@@ -16,6 +16,10 @@ docker compose run --rm test               # integration tests (before relays: t
 docker compose down                        # add -v to also delete data
 ```
 
+## Chaos testing
+
+Every failure the design claims to survive has a script in [`scripts/chaos/`](scripts/chaos/README.md): a fresh stack, 50 retrying clients, a timed fault, then audits A1–A8. Results, with the prediction written before each run, are in [`docs/chaos/`](docs/chaos). The first laptop session: [docs/runbooks/laptop-session-1.md](docs/runbooks/laptop-session-1.md).
+
 ## Stack
 
 NestJS 12 (Fastify adapter) · PostgreSQL 17 with raw SQL via `pg` · dbmate SQL migrations · Redpanda (Kafka API) · Vitest · Docker Compose · GitHub Actions

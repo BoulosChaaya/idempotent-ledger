@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
+import { chaos } from '../chaos/flags.js';
 import { PG_POOL } from '../db/db.module.js';
 import { withTransaction } from '../db/transaction.js';
 import { LedgerError } from './errors.js';
@@ -220,7 +221,8 @@ async function insertEvents(tx: PoolClient, transfer: Transfer, postings: Postin
 // One SELECT ... FOR UPDATE per row, in ascending ID order. Separate statements
 // make the order explicit rather than a planner detail (decision 0004).
 async function lockAccountsInIdOrder(tx: PoolClient, ids: bigint[]): Promise<Map<string, LockedAccount>> {
-  const sorted = [...ids].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  // chaos.unsortedLocks (F1 scenario only) keeps from→to order to show the deadlock.
+  const sorted = chaos.unsortedLocks ? ids : [...ids].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const locked = new Map<string, LockedAccount>();
   for (const id of sorted) {
     const { rows } = await tx.query<LockedAccount>(
