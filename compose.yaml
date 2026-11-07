@@ -6,6 +6,7 @@
 name: idempotent-ledger
 
 x-app-db-url: &app_db_url postgres://ledger_app:${LEDGER_APP_PASSWORD:?set in .env}@postgres:5432/ledger?sslmode=disable
+x-relay-db-url: &relay_db_url postgres://ledger_relay:${LEDGER_RELAY_PASSWORD:?set in .env}@postgres:5432/ledger?sslmode=disable
 
 services:
   postgres:
@@ -15,6 +16,8 @@ services:
       # Read only by db/init/00-roles.sh on first start.
       LEDGER_MIGRATOR_PASSWORD: ${LEDGER_MIGRATOR_PASSWORD:?set in .env}
       LEDGER_APP_PASSWORD: ${LEDGER_APP_PASSWORD:?set in .env}
+      LEDGER_RELAY_PASSWORD: ${LEDGER_RELAY_PASSWORD:?set in .env}
+      LEDGER_PROJECTOR_PASSWORD: ${LEDGER_PROJECTOR_PASSWORD:?set in .env}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./db/init:/docker-entrypoint-initdb.d:ro
@@ -86,6 +89,7 @@ services:
     command: ["pnpm", "test"]
     environment:
       DATABASE_URL: *app_db_url
+      RELAY_DATABASE_URL: *relay_db_url
     depends_on:
       migrate:
         condition: service_completed_successfully

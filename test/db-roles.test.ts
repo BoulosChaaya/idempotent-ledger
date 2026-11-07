@@ -56,7 +56,7 @@ async function seedTransfer(): Promise<{ transferId: string; from: string; to: s
   );
   const transferId = transfer.rows[0]!.id;
   await client.query(
-    `INSERT INTO entries (transfer_id, account_id, amount) VALUES ($1, $2, -500), ($1, $3, 500)`,
+    `INSERT INTO entries (transfer_id, account_id, amount, account_seq) VALUES ($1, $2, -500, 1), ($1, $3, 500, 1)`,
     [transferId, from, to],
   );
   return { transferId, from, to };
