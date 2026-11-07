@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Least privilege: CI only needs to read the code.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  stack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Pinned to a commit SHA, not a tag: tags can be moved to other code.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Create .env with throwaway CI passwords
+        run: |
+          {
+            echo "POSTGRES_SUPERUSER_PASSWORD=$(openssl rand -hex 24)"
+            echo "LEDGER_MIGRATOR_PASSWORD=$(openssl rand -hex 24)"
+            echo "LEDGER_APP_PASSWORD=$(openssl rand -hex 24)"
+            echo "DB_POOL_MAX=10"
+          } > .env
+
+      - name: Build images
+        run: docker compose --profile test build
+
+      - name: Typecheck
+        run: docker compose run --rm --no-deps test pnpm typecheck
+
+      - name: Start stack (postgres, redpanda, migrate, api)
+        run: docker compose up -d --wait --wait-timeout 180 redpanda api
+
+      - name: Integration tests against real Postgres
+        run: docker compose run --rm test
+
+      - name: API health over the published port
+        run: curl --fail --silent --show-error http://127.0.0.1:3000/health
+
+      - name: Redpanda accepts a produce and consume
+        run: |
+          docker compose exec -T redpanda rpk topic create ci-smoke
+          echo "ci" | docker compose exec -T redpanda rpk topic produce ci-smoke
+          docker compose exec -T redpanda rpk topic consume ci-smoke --num 1
+
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Tear down
+        if: always()
+        run: docker compose --profile test down -v
