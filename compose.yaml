@@ -2,13 +2,14 @@
 #   docker compose up -d --wait redpanda api      # postgres → migrate → api
 #   docker compose run --rm test                  # integration tests (run BEFORE relays:
 #                                                 #  the relay tests need the partitions free)
-#   docker compose up -d relay-1 relay-2 relay-3  # outbox → Redpanda
+#   docker compose up -d relay-1 relay-2 relay-3 projector  # outbox → Redpanda → projection
 # Only the API is published, and only on 127.0.0.1 (design.md §9).
 
 name: idempotent-ledger
 
 x-app-db-url: &app_db_url postgres://ledger_app:${LEDGER_APP_PASSWORD:?set in .env}@postgres:5432/ledger?sslmode=disable
 x-relay-db-url: &relay_db_url postgres://ledger_relay:${LEDGER_RELAY_PASSWORD:?set in .env}@postgres:5432/ledger?sslmode=disable
+x-projector-db-url: &projector_db_url postgres://ledger_projector:${LEDGER_PROJECTOR_PASSWORD:?set in .env}@postgres:5432/ledger?sslmode=disable
 
 services:
   postgres:
@@ -126,6 +127,24 @@ services:
       <<: *relay_env
       RELAY_ID: relay-3
 
+  # The consumer (outbox-design.md §5): builds per-account balances from events
+  # only. Its DB role can't read ledger tables.
+  projector:
+    build:
+      context: .
+      target: runtime
+    command: ["node", "dist/projector/main.js"]
+    environment:
+      DATABASE_URL: *projector_db_url
+      KAFKA_BROKERS: redpanda:9092
+      KAFKA_GROUP_ID: projector
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      topics:
+        condition: service_completed_successfully
+    restart: "no"
+
   test:
     profiles: ["test"]
     build:
@@ -135,6 +154,7 @@ services:
     environment:
       DATABASE_URL: *app_db_url
       RELAY_DATABASE_URL: *relay_db_url
+      PROJECTOR_DATABASE_URL: *projector_db_url
       KAFKA_BROKERS: redpanda:9092
     depends_on:
       migrate:

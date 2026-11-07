@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# End-to-end check of the relays with the real stack (CI, and the laptop):
-#   3 relays up → 12 partitions, one owner each, 4 per relay (A8)
-#   20 transfers over HTTP → the outbox drains to zero unsent rows
+# End-to-end check of the event pipeline with the real stack (CI, and the laptop):
+#   3 relays + projector up → 12 partitions, one owner each, 4 per relay (A8)
+#   21 transfers over HTTP → the outbox drains to zero unsent rows
+#   → the projector's balances and last_seq match the ledger (A5, A7)
 # Assumes `docker compose up -d --wait redpanda api` already ran.
 set -euo pipefail
 
@@ -17,8 +18,8 @@ wait_until() { # description, timeout seconds, command
   echo "FAILED: $what (after ${timeout}s)"; return 1
 }
 
-echo "== start relays"
-docker compose up -d relay-1 relay-2 relay-3
+echo "== start relays and projector"
+docker compose up -d relay-1 relay-2 relay-3 projector
 
 owners_ok() {
   # 12 partitions locked, none twice, by exactly 3 sessions.
@@ -46,7 +47,19 @@ drained() { [ "$(psql_q "SELECT COUNT(*) FROM outbox WHERE sent_at IS NULL")" = 
 wait_until "outbox drained (0 unsent)" 30 drained
 psql_q "SELECT 'events sent: ' || COUNT(*) FROM outbox WHERE aggregate_id IN ('$A','$B')"
 
-echo "== relays healthy"
-docker compose ps relay-1 relay-2 relay-3 --format '{{.Service}} {{.State}}'
-[ "$(docker compose ps relay-1 relay-2 relay-3 --format '{{.State}}' | grep -c running)" = 3 ]
-echo "E2E RELAYS PASSED"
+projection_matches() {
+  # A5 + A7 for the accounts this script created: no account where the
+  # projection is missing, or its balance or last_seq differs from the ledger.
+  [ "$(psql_q "SELECT COUNT(*) FROM accounts a LEFT JOIN projected_accounts p ON p.account_id = a.id
+               WHERE a.id IN ($SRC, $A, $B)
+                 AND (p.account_id IS NULL OR p.balance <> a.balance OR p.last_seq <> a.entry_seq)")" = 0 ]
+}
+wait_until "projection = ledger for e2e accounts (A5, A7)" 30 projection_matches
+psql_q "SELECT 'account ' || a.id || ': ledger ' || a.balance || ' / projected ' || p.balance || ', seq ' || p.last_seq
+        FROM accounts a JOIN projected_accounts p ON p.account_id = a.id WHERE a.id IN ($SRC, $A, $B) ORDER BY a.id"
+psql_q "SELECT 'projector ' || name || ': ' || value FROM projector_counters ORDER BY name"
+
+echo "== services healthy"
+docker compose ps relay-1 relay-2 relay-3 projector --format '{{.Service}} {{.State}}'
+[ "$(docker compose ps relay-1 relay-2 relay-3 projector --format '{{.State}}' | grep -c running)" = 4 ]
+echo "E2E PIPELINE PASSED"

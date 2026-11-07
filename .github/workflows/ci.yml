@@ -55,8 +55,8 @@ jobs:
           echo "ci" | docker compose exec -T redpanda rpk topic produce ci-smoke
           docker compose exec -T redpanda rpk topic consume ci-smoke --num 1
 
-      - name: Relays end to end (3 relays, HTTP transfers, outbox drains)
-        run: ./scripts/e2e-relays.sh
+      - name: Pipeline end to end (3 relays + projector, HTTP transfers, A5/A7)
+        run: ./scripts/e2e-pipeline.sh
 
       - name: Logs on failure
         if: failure()
