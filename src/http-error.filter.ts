@@ -5,8 +5,7 @@ import { LedgerError, type LedgerErrorCode } from './ledger/errors.js';
 const STATUS: Record<LedgerErrorCode, number> = {
   validation_failed: 400,
   account_not_found: 404,
-  insufficient_funds: 409,
-  duplicate_idempotency_key: 409,
+  idempotency_key_reused: 422,
   retryable: 503,
 };
 

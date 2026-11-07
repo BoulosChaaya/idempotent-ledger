@@ -2,7 +2,7 @@
 
 An internal money core: account-to-account transfers that never lose or duplicate a cent under retries, with settlement events streamed through Redpanda to a consumer.
 
-Status: **Phase 1 (double-entry transfers)**. The failure design is in [docs/design.md](docs/design.md), and decisions are in [docs/decisions](docs/decisions).
+Status: **Phase 2 (idempotency keys)**. The failure design is in [docs/design.md](docs/design.md), and decisions are in [docs/decisions](docs/decisions).
 
 ## Run it (Docker Compose only)
 
@@ -20,12 +20,16 @@ NestJS 12 (Fastify adapter) · PostgreSQL 17 with raw SQL via `pg` · dbmate SQL
 
 All numbers in this repo are laptop numbers (HP dv6, i7-2630QM, 8 GB) from synthetic load.
 
-## API (Phase 1)
+## API
 
 | Method | Path | Notes |
 |---|---|---|
 | `POST` | `/accounts` | `{"kind":"customer"\|"system"}` → 201 |
 | `GET` | `/accounts/:id` | balance as a string of cents |
-| `POST` | `/transfers` | header `Idempotency-Key`, body `{"from_account_id","to_account_id","amount"}` (integer cents) → 201 |
+| `POST` | `/transfers` | header `Idempotency-Key`, body `{"from_account_id","to_account_id","amount"}` (integer cents) → 201. A retry with the same key and body replays the original status and body with `Idempotent-Replayed: true` |
 
-Errors are `{"error": "<code>", "message": "..."}`: 400 `validation_failed`, 404 `account_not_found`, 409 `insufficient_funds` / `duplicate_idempotency_key`, 503 `retryable` (with `Retry-After`, safe to retry with the same key).
+Errors are `{"error": "<code>", "message": "..."}`:
+- 400 `validation_failed` (not stored)
+- 404 `account_not_found`, 409 `insufficient_funds` (stored against the key and replayed on retry)
+- 422 `idempotency_key_reused`: same key, different body
+- 503 `retryable` with `Retry-After`: nothing was written, so retry with the same key
