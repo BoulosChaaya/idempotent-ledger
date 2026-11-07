@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from 'pg';
 import { PG_POOL } from '../db/db.module.js';
 import { withTransaction } from '../db/transaction.js';
 import { LedgerError } from './errors.js';
+import { claimKey, fingerprint, type StoredResponse, storeResponse } from './idempotency.js';
 
 export interface Account {
   id: string;
@@ -16,7 +17,7 @@ export interface Transfer {
   from_account_id: string;
   to_account_id: string;
   amount: string;
-  created_at: Date; // pg parses timestamptz to Date; JSON sends ISO 8601
+  created_at: Date;
 }
 
 export interface TransferCommand {
@@ -24,6 +25,12 @@ export interface TransferCommand {
   fromAccountId: bigint;
   toAccountId: bigint;
   amount: bigint;
+}
+
+// What POST /transfers answers. `replayed` is true when the response came
+// from the idempotency record rather than from doing the work now.
+export interface TransferOutcome extends StoredResponse {
+  replayed: boolean;
 }
 
 interface LockedAccount {
@@ -60,66 +67,95 @@ export class LedgerService {
     });
   }
 
-  // Double-entry transfer in ONE transaction (design.md §4).
-  // Phase 1: steps 2–4. Idempotency records (steps 1, 6) arrive in Phase 2,
-  // the outbox row (step 5) in Phase 3.
-  async transfer(cmd: TransferCommand): Promise<Transfer> {
+  // The full write path in ONE transaction (design.md §4):
+  //   1 claim the idempotency key (or replay / 422)
+  //   2 lock both accounts in ID order
+  //   3 check funds
+  //   4 transfer + two entries + balances
+  //   6 store the response against the key
+  // Step 5 (outbox row) arrives in Phase 3.
+  //
+  // Business outcomes (201, 404, 409) are STORED, so a retry with the same key
+  // gets the same answer even if balances have changed since. Malformed input
+  // (400) and transient failures (503) store nothing and throw.
+  async transfer(cmd: TransferCommand): Promise<TransferOutcome> {
     if (cmd.amount <= 0n) throw new LedgerError('validation_failed', 'amount must be positive');
     if (cmd.fromAccountId === cmd.toAccountId) {
       throw new LedgerError('validation_failed', 'from and to accounts must differ');
     }
 
+    const print = fingerprint('POST /transfers', {
+      from_account_id: cmd.fromAccountId,
+      to_account_id: cmd.toAccountId,
+      amount: cmd.amount,
+    });
+
     return withTransaction(this.pool, async (tx) => {
-      // Step 2: lock both rows. Order is sorted by ID, never from→to,
-      // so A→B and B→A take the locks in the same order and can't deadlock (F1, I7).
-      const locked = await lockAccountsInIdOrder(tx, [cmd.fromAccountId, cmd.toAccountId]);
-      const from = locked.get(cmd.fromAccountId.toString());
-      const to = locked.get(cmd.toAccountId.toString());
-      if (!from) throw new LedgerError('account_not_found', `account ${cmd.fromAccountId} not found`);
-      if (!to) throw new LedgerError('account_not_found', `account ${cmd.toAccountId} not found`);
+      // Step 1
+      const claim = await claimKey(tx, cmd.idempotencyKey, print);
+      if (claim.kind === 'replay') return { ...claim.response, replayed: true };
 
-      // Step 3: overdraft check. It reads the balance under the row lock, so a
-      // concurrent debit can't slip in between the check and the update (F2).
-      // The CHECK constraint on accounts is the backstop if this is ever wrong.
-      if (from.kind === 'customer' && BigInt(from.balance) < cmd.amount) {
-        throw new LedgerError('insufficient_funds', `account ${from.id} has insufficient funds`);
-      }
+      // Steps 2–4
+      const response = await applyTransfer(tx, cmd);
 
-      // Step 4: the transfer, two entries summing to zero, and the balance cache.
-      const amount = cmd.amount.toString();
-      let transfer: Transfer;
-      try {
-        const { rows } = await tx.query<Transfer>(
-          `INSERT INTO transfers (idempotency_key, from_account, to_account, amount)
-           VALUES ($1, $2, $3, $4)
-           RETURNING id, from_account::text AS from_account_id, to_account::text AS to_account_id,
-                     amount::text, created_at`,
-          [cmd.idempotencyKey, from.id, to.id, amount],
-        );
-        transfer = rows[0]!;
-      } catch (err) {
-        if ((err as { code?: string }).code === '23505') {
-          // UNIQUE(idempotency_key). Phase 2 replaces this with "return the stored response".
-          throw new LedgerError('duplicate_idempotency_key', 'idempotency key already used');
-        }
-        throw err;
-      }
-
-      await tx.query(
-        `INSERT INTO entries (transfer_id, account_id, amount) VALUES ($1, $2, -$4::bigint), ($1, $3, $4::bigint)`,
-        [transfer.id, from.id, to.id, amount],
-      );
-      await tx.query(`UPDATE accounts SET balance = balance - $2::bigint WHERE id = $1`, [from.id, amount]);
-      await tx.query(`UPDATE accounts SET balance = balance + $2::bigint WHERE id = $1`, [to.id, amount]);
-
-      return transfer;
+      // Step 6
+      await storeResponse(tx, cmd.idempotencyKey, response);
+      return { ...response, replayed: false };
     });
   }
 }
 
+// Steps 2–4. Returns the response to store; throws only for transient failures.
+async function applyTransfer(tx: PoolClient, cmd: TransferCommand): Promise<StoredResponse> {
+  // Step 2: lock both rows, sorted by ID, never from→to, so A→B and B→A
+  // take the locks in the same order and can't deadlock (F1, I7, decision 0004).
+  const locked = await lockAccountsInIdOrder(tx, [cmd.fromAccountId, cmd.toAccountId]);
+  const from = locked.get(cmd.fromAccountId.toString());
+  const to = locked.get(cmd.toAccountId.toString());
+  const missing = !from ? cmd.fromAccountId : !to ? cmd.toAccountId : undefined;
+  if (missing !== undefined || !from || !to) {
+    return {
+      status: 404,
+      body: { error: 'account_not_found', message: `account ${missing} not found` },
+    };
+  }
+
+  // Step 3: funds check under the row lock, so a concurrent debit can't slip
+  // in between the check and the update (F2). The CHECK constraint on
+  // accounts is the backstop if this is ever wrong.
+  if (from.kind === 'customer' && BigInt(from.balance) < cmd.amount) {
+    return {
+      status: 409,
+      body: { error: 'insufficient_funds', message: `account ${from.id} has insufficient funds` },
+    };
+  }
+
+  // Step 4
+  const amount = cmd.amount.toString();
+  const { rows } = await tx.query<Transfer>(
+    `INSERT INTO transfers (idempotency_key, from_account, to_account, amount)
+     VALUES ($1, $2, $3, $4)
+     RETURNING id, from_account::text AS from_account_id, to_account::text AS to_account_id,
+               amount::text, created_at`,
+    [cmd.idempotencyKey, from.id, to.id, amount],
+  );
+  const transfer = rows[0]!;
+
+  await tx.query(
+    `INSERT INTO entries (transfer_id, account_id, amount) VALUES ($1, $2, -$4::bigint), ($1, $3, $4::bigint)`,
+    [transfer.id, from.id, to.id, amount],
+  );
+  await tx.query(`UPDATE accounts SET balance = balance - $2::bigint WHERE id = $1`, [from.id, amount]);
+  await tx.query(`UPDATE accounts SET balance = balance + $2::bigint WHERE id = $1`, [to.id, amount]);
+
+  // Stored as JSON text (migration 0002), so created_at becomes the same ISO
+  // string and key order a fresh response serializes to: replays are
+  // byte-identical on the wire.
+  return { status: 201, body: transfer };
+}
+
 // One SELECT ... FOR UPDATE per row, in ascending ID order. Separate statements
-// make the order explicit and easy to read, rather than relying on how the
-// planner orders "WHERE id IN (...) ORDER BY id FOR UPDATE".
+// make the order explicit rather than a planner detail (decision 0004).
 async function lockAccountsInIdOrder(tx: PoolClient, ids: bigint[]): Promise<Map<string, LockedAccount>> {
   const sorted = [...ids].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const locked = new Map<string, LockedAccount>();

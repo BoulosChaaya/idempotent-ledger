@@ -1,11 +1,12 @@
-// Phase 1: double-entry transfers against real Postgres.
+// Double-entry transfers against real Postgres (Phase 1 behaviour, updated
+// for Phase 2: business outcomes are returned as stored responses).
 // Each test creates its own accounts, so tests never depend on each other.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type pg from 'pg';
 import { LedgerError } from '../src/ledger/errors.js';
 import { LedgerService } from '../src/ledger/ledger.service.js';
-import { deadlockCount, fundedCustomer, newKey, testPool } from './helpers.js';
+import { deadlockCount, fundedCustomer, newKey, testPool, transferOk, transfersWithKey } from './helpers.js';
 
 let pool: pg.Pool;
 let ledger: LedgerService;
@@ -31,17 +32,12 @@ async function entriesFor(transferId: string): Promise<{ account_id: string; amo
   return rows;
 }
 
-async function expectLedgerError(p: Promise<unknown>, code: string): Promise<void> {
-  await expect(p).rejects.toBeInstanceOf(LedgerError);
-  await expect(p).rejects.toMatchObject({ code });
-}
-
 describe('transfer: happy path', () => {
   it('moves money with two entries that sum to zero (I1, I2)', async () => {
     const a = await fundedCustomer(ledger, 1_000n);
     const b = await fundedCustomer(ledger, 0n);
 
-    const t = await ledger.transfer({ idempotencyKey: newKey(), fromAccountId: a.id, toAccountId: b.id, amount: 300n });
+    const t = await transferOk(ledger, { idempotencyKey: newKey(), fromAccountId: a.id, toAccountId: b.id, amount: 300n });
 
     expect(t.amount).toBe('300');
     expect(await entriesFor(t.id)).toEqual([
@@ -58,49 +54,39 @@ describe('transfer: happy path', () => {
   });
 });
 
-describe('transfer: rejected requests write nothing', () => {
-  it('insufficient funds → insufficient_funds, balances unchanged (I4)', async () => {
+describe('transfer: rejected requests move no money', () => {
+  it('insufficient funds → 409, balances unchanged, no transfer row (I4)', async () => {
     const a = await fundedCustomer(ledger, 100n);
     const b = await fundedCustomer(ledger, 0n);
     const key = newKey();
 
-    await expectLedgerError(
-      ledger.transfer({ idempotencyKey: key, fromAccountId: a.id, toAccountId: b.id, amount: 101n }),
-      'insufficient_funds',
-    );
+    const out = await ledger.transfer({ idempotencyKey: key, fromAccountId: a.id, toAccountId: b.id, amount: 101n });
+
+    expect(out.status).toBe(409);
+    expect(out.body).toMatchObject({ error: 'insufficient_funds' });
     expect(await balance(a.id)).toBe(100n);
     expect(await balance(b.id)).toBe(0n);
-    const { rowCount } = await pool.query(`SELECT 1 FROM transfers WHERE idempotency_key = $1`, [key]);
-    expect(rowCount).toBe(0);
+    expect(await transfersWithKey(pool, key)).toBe(0);
   });
 
-  it('unknown account → account_not_found', async () => {
+  it('unknown account → 404', async () => {
     const a = await fundedCustomer(ledger, 100n);
-    await expectLedgerError(
-      ledger.transfer({ idempotencyKey: newKey(), fromAccountId: a.id, toAccountId: 9_000_000_000n, amount: 1n }),
-      'account_not_found',
-    );
+    const out = await ledger.transfer({
+      idempotencyKey: newKey(),
+      fromAccountId: a.id,
+      toAccountId: 9_000_000_000n,
+      amount: 1n,
+    });
+    expect(out.status).toBe(404);
+    expect(out.body).toMatchObject({ error: 'account_not_found' });
     expect(await balance(a.id)).toBe(100n);
   });
 
-  it('same account on both sides → validation_failed', async () => {
+  it('same account on both sides → validation_failed (thrown, nothing stored)', async () => {
     const a = await fundedCustomer(ledger, 100n);
-    await expectLedgerError(
-      ledger.transfer({ idempotencyKey: newKey(), fromAccountId: a.id, toAccountId: a.id, amount: 1n }),
-      'validation_failed',
-    );
-  });
-
-  it('reused idempotency key → duplicate_idempotency_key, applied once (Phase 1 behaviour)', async () => {
-    const a = await fundedCustomer(ledger, 100n);
-    const b = await fundedCustomer(ledger, 0n);
-    const key = newKey();
-    await ledger.transfer({ idempotencyKey: key, fromAccountId: a.id, toAccountId: b.id, amount: 10n });
-    await expectLedgerError(
-      ledger.transfer({ idempotencyKey: key, fromAccountId: a.id, toAccountId: b.id, amount: 10n }),
-      'duplicate_idempotency_key',
-    );
-    expect(await balance(a.id)).toBe(90n);
+    const p = ledger.transfer({ idempotencyKey: newKey(), fromAccountId: a.id, toAccountId: a.id, amount: 1n });
+    await expect(p).rejects.toBeInstanceOf(LedgerError);
+    await expect(p).rejects.toMatchObject({ code: 'validation_failed' });
   });
 });
 
@@ -112,12 +98,11 @@ describe('transfer: concurrency', () => {
     const b = await fundedCustomer(ledger, 10_000n);
     const before = await deadlockCount(pool);
 
-    const rounds = 50;
     const results = await Promise.allSettled(
-      Array.from({ length: rounds }, (_, i) =>
+      Array.from({ length: 50 }, (_, i) =>
         i % 2 === 0
-          ? ledger.transfer({ idempotencyKey: newKey(), fromAccountId: a.id, toAccountId: b.id, amount: 7n })
-          : ledger.transfer({ idempotencyKey: newKey(), fromAccountId: b.id, toAccountId: a.id, amount: 7n }),
+          ? transferOk(ledger, { idempotencyKey: newKey(), fromAccountId: a.id, toAccountId: b.id, amount: 7n })
+          : transferOk(ledger, { idempotencyKey: newKey(), fromAccountId: b.id, toAccountId: a.id, amount: 7n }),
       ),
     );
 
@@ -134,16 +119,14 @@ describe('transfer: concurrency', () => {
     const a = await fundedCustomer(ledger, 100n);
     const sink = await fundedCustomer(ledger, 0n);
 
-    const results = await Promise.allSettled(
+    const outcomes = await Promise.all(
       Array.from({ length: 20 }, () =>
         ledger.transfer({ idempotencyKey: newKey(), fromAccountId: a.id, toAccountId: sink.id, amount: 10n }),
       ),
     );
 
-    const ok = results.filter((r) => r.status === 'fulfilled').length;
-    const failed = results.filter((r) => r.status === 'rejected') as PromiseRejectedResult[];
-    expect(ok).toBe(10);
-    expect(failed.every((r) => (r.reason as LedgerError).code === 'insufficient_funds')).toBe(true);
+    expect(outcomes.filter((o) => o.status === 201)).toHaveLength(10);
+    expect(outcomes.filter((o) => o.status === 409)).toHaveLength(10);
     expect(await balance(a.id)).toBe(0n);
     expect(await balance(sink.id)).toBe(100n);
   });

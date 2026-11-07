@@ -1,5 +1,5 @@
 import pg from 'pg';
-import { LedgerService } from '../src/ledger/ledger.service.js';
+import { LedgerService, type Transfer, type TransferCommand } from '../src/ledger/ledger.service.js';
 
 export function testPool(max = 10): pg.Pool {
   const connectionString = process.env.DATABASE_URL;
@@ -16,9 +16,25 @@ export async function fundedCustomer(ledger: LedgerService, cents: bigint): Prom
   const source = BigInt((await ledger.createAccount('system')).id);
   const id = BigInt((await ledger.createAccount('customer')).id);
   if (cents > 0n) {
-    await ledger.transfer({ idempotencyKey: newKey(), fromAccountId: source, toAccountId: id, amount: cents });
+    await transferOk(ledger, { idempotencyKey: newKey(), fromAccountId: source, toAccountId: id, amount: cents });
   }
   return { id, source };
+}
+
+// Runs a transfer that must succeed with 201 and returns the transfer body.
+export async function transferOk(ledger: LedgerService, cmd: TransferCommand): Promise<Transfer> {
+  const outcome = await ledger.transfer(cmd);
+  if (outcome.status !== 201) {
+    throw new Error(`expected 201, got ${outcome.status}: ${JSON.stringify(outcome.body)}`);
+  }
+  return outcome.body as Transfer;
+}
+
+export async function transfersWithKey(pool: pg.Pool, key: string): Promise<number> {
+  const { rows } = await pool.query<{ n: string }>(`SELECT COUNT(*)::text AS n FROM transfers WHERE idempotency_key = $1`, [
+    key,
+  ]);
+  return Number(rows[0]!.n);
 }
 
 export async function deadlockCount(pool: pg.Pool): Promise<bigint> {

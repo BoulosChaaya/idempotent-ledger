@@ -77,6 +77,38 @@ describe('HTTP API', () => {
     expect(res.body.error).toBe('insufficient_funds');
   });
 
+  it('retry with the same key → same status and body, Idempotent-Replayed header', async () => {
+    const source = await account('system');
+    const to = await account('customer');
+    const headers = { 'idempotency-key': newKey() };
+    const body = { from_account_id: source, to_account_id: to, amount: 75 };
+
+    const first = await app.inject({ method: 'POST', url: '/transfers', payload: body, headers });
+    // Same fields, different key order: still the same request.
+    const retry = await app.inject({
+      method: 'POST',
+      url: '/transfers',
+      payload: { amount: 75, to_account_id: to, from_account_id: source },
+      headers,
+    });
+
+    expect(first.statusCode).toBe(201);
+    expect(first.headers['idempotent-replayed']).toBeUndefined();
+    expect(retry.statusCode).toBe(201);
+    expect(retry.headers['idempotent-replayed']).toBe('true');
+    expect(retry.body).toBe(first.body); // byte-identical
+  });
+
+  it('same key, different amount → 422', async () => {
+    const source = await account('system');
+    const to = await account('customer');
+    const headers = { 'idempotency-key': newKey() };
+    await post('/transfers', { from_account_id: source, to_account_id: to, amount: 1 }, headers);
+    const res = await post('/transfers', { from_account_id: source, to_account_id: to, amount: 2 }, headers);
+    expect(res.status).toBe(422);
+    expect(res.body.error).toBe('idempotency_key_reused');
+  });
+
   it('unknown account → 404', async () => {
     const res = await app.inject({ method: 'GET', url: '/accounts/9000000000' });
     expect(res.statusCode).toBe(404);
