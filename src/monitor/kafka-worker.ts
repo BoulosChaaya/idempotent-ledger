@@ -1,0 +1,108 @@
+// Child process that reads Kafka consumer lag for the monitor (decision 0011, "Kafka reads run in a child").
+//
+// WHY A CHILD PROCESS: the Kafka client's native binding (1.11.0) dereferences
+// a null partition list when a consumer-group offset fetch returns a
+// group-level error (src/common.cc, FromListConsumerGroupOffsetsResult: no
+// check before partitionList->cnt). That is a segfault, not an exception:
+// no try/catch can stop it, and it would kill the monitor during exactly the
+// faults it exists to watch (Redpanda restarting, F09; a fresh stack before
+// __consumer_offsets exists, which is how CI found it). Here, a crash kills
+// only this child; the monitor reports kafka as down and starts a new one.
+//
+// Self-contained on purpose (no relative imports), so tests can run this file
+// directly with Node's built-in TypeScript type stripping.
+
+import { KafkaJS } from '@confluentinc/kafka-javascript';
+
+export interface KafkaPartitionLag {
+  partition: number;
+  lag: number; // messages in the log the consumer group hasn't committed past
+}
+
+// Messages between the monitor and this child (over the fork IPC channel).
+export type WorkerRequest = { id: number; kind: 'lag' } | { id: number; kind: 'crash' };
+export type WorkerReply = { id: number; ok: true; lag: KafkaPartitionLag[] } | { id: number; ok: false; error: string };
+
+// Consumer lag per Kafka partition: log end offset minus the group's committed
+// offset. A partition the group never committed counts from the log start.
+export async function readKafkaLag(admin: KafkaJS.Admin, topic: string, groupId: string): Promise<KafkaPartitionLag[]> {
+  const [ends, committed] = await Promise.all([
+    // READ_COMMITTED: the same view the projector's consumer has (librdkafka's
+    // default isolation), so lag counts only messages it could actually read.
+    admin.fetchTopicOffsets(topic, { timeout: 2_000, isolationLevel: KafkaJS.IsolationLevel.READ_COMMITTED }),
+    admin.fetchOffsets({ groupId, topics: [topic], timeout: 2_000 }),
+  ]);
+  const byPartition = new Map<number, string>();
+  for (const t of committed) {
+    if (t.topic !== topic) continue;
+    for (const p of t.partitions) byPartition.set(p.partition, p.offset);
+  }
+  return ends
+    .map((e) => {
+      const high = BigInt(e.high);
+      const c = byPartition.get(e.partition);
+      // "-1" (or missing) = nothing committed yet.
+      const from = c === undefined || BigInt(c) < 0n ? BigInt(e.low) : BigInt(c);
+      const lag = high > from ? high - from : 0n;
+      return { partition: e.partition, lag: Number(lag) };
+    })
+    .sort((a, b) => a.partition - b.partition);
+}
+
+async function main(): Promise<void> {
+  const send = (reply: WorkerReply): void => {
+    process.send?.(reply);
+  };
+  const brokers = process.env.KAFKA_BROKERS;
+  const topic = process.env.KAFKA_TOPIC || 'ledger.entries';
+  const groupId = process.env.KAFKA_GROUP_ID || 'projector';
+  if (!brokers || !process.send) {
+    console.error('kafka-worker: run by the monitor (fork with IPC), with KAFKA_BROKERS set');
+    process.exit(2);
+  }
+
+  const kafka = new KafkaJS.Kafka({
+    kafkaJS: {
+      brokers: brokers.split(','),
+      clientId: 'monitor',
+      connectionTimeout: 3_000,
+      authenticationTimeout: 2_000,
+      retry: { retries: 1, initialRetryTime: 300, maxRetryTime: 1_000 },
+    },
+  });
+  const admin = kafka.admin();
+  let connected: Promise<void> | null = null;
+  const ensureConnected = (): Promise<void> => {
+    connected ??= admin.connect().catch((err: unknown) => {
+      connected = null; // try again on the next request
+      throw err;
+    });
+    return connected;
+  };
+
+  process.on('message', (msg: WorkerRequest) => {
+    if (msg.kind === 'crash') {
+      // Test seam only: proves the monitor survives this child dying the way
+      // the native bug kills it. Ignored unless the parent set the env flag.
+      if (process.env.KAFKA_WORKER_ALLOW_CRASH === '1') process.kill(process.pid, 'SIGSEGV');
+      return;
+    }
+    ensureConnected()
+      .then(() => readKafkaLag(admin, topic, groupId))
+      .then(
+        (lag) => send({ id: msg.id, ok: true, lag }),
+        (err: unknown) => send({ id: msg.id, ok: false, error: (err as Error).message }),
+      );
+  });
+
+  // The monitor exited or was killed: don't linger as an orphan.
+  process.on('disconnect', () => process.exit(0));
+}
+
+// Only when run as a process, not when the monitor imports the types above.
+if (process.argv[1] && /kafka-worker\.(js|ts)$/.test(process.argv[1])) {
+  main().catch((err: unknown) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

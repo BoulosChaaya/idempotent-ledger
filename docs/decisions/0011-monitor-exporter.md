@@ -12,6 +12,13 @@
   - **Least privilege that tests can prove:** it can't read payloads, keys or transfer rows, and it can't write (`test/monitor.test.ts`).
   - **Cheap:** one snapshot per scrape for all gauges, reused for 1 s. Every query hits the relays' partial index or reads one row per account.
   - **Bounded:** each source gets 3 s, inside the 4 s scrape timeout, and a failed source drops its series and reports `monitor_source_up = 0`.
+- **Kafka reads run in a child process (added after CI run 2 of PR #31):**
+  - **What CI caught:** the monitor's integration test crashed with SIGSEGV when it ran before any consumer group existed (Redpanda was still creating `__consumer_offsets`).
+  - **The cause, read in the client's source:** in `@confluentinc/kafka-javascript` 1.11.0, `src/common.cc` (`FromListConsumerGroupOffsetsResult`) reads `partitionList->cnt` without checking for null. When the group result carries a group-level error, that list is null and the process dies. No `try/catch` can stop a segfault.
+  - **Why it matters here:** the same error happens whenever the group coordinator is unavailable, such as during a Redpanda restart (F09). An in-process call would kill the monitor during the very faults it exists to show.
+  - **The fix:** `src/monitor/kafka-worker.ts` does the Kafka reads in a forked child. `kafka-lag-reader.ts` talks to it over IPC with a timeout, and when the child dies it reports Kafka as down for that scrape. It then starts a new child after an exponential backoff (1 s, doubling, capped at 30 s) and counts it in `monitor_kafka_worker_restarts_total`. This is the bulkhead pattern: one failing dependency can't sink the whole exporter.
+  - **A test proves it:** the child is killed with a real SIGSEGV, and the monitor keeps answering and replaces it (`test/monitor.test.ts`).
+  - **Not fixed upstream** as of 1.11.0, the latest release (Oct 7, 2026). Reporting it upstream is listed in the session-2 runbook.
 - **Cost:**
   - One more Node process (its memory goes in the laptop session-2 results) and one more DB role: adding a role means recreating the DB volume (`docker compose down -v`), as with every role before it.
   - The sums over `accounts` grow with the account count. Fine at thousands of accounts. At millions, swap them for a counter maintained in the write path.

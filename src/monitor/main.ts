@@ -5,11 +5,13 @@
 // lag and the ledger invariants (observability-design.md §4, decision 0011).
 // It connects as ledger_monitor: read-only, column-level grants, short timeouts.
 
-import { KafkaJS } from '@confluentinc/kafka-javascript';
+import { join } from 'node:path';
 import { Gauge } from '@prometheus-io/client';
 import pg from 'pg';
-import { closeServer, metricsPort, newRegistry, serveMetrics } from '../metrics/metrics.js';
-import { type DbSnapshot, type KafkaPartitionLag, readDb, readKafkaLag } from './snapshot.js';
+import { closeServer, metricsPort, mirrorCounter, newRegistry, serveMetrics } from '../metrics/metrics.js';
+import { KafkaLagReader } from './kafka-lag-reader.js';
+import type { KafkaPartitionLag } from './kafka-worker.js';
+import { type DbSnapshot, readDb } from './snapshot.js';
 
 function required(name: string): string {
   const value = process.env[name];
@@ -46,26 +48,15 @@ async function main(): Promise<void> {
   });
   pool.on('error', (err) => log('pool_error', { error: err.message }));
 
-  const kafka = new KafkaJS.Kafka({
-    kafkaJS: {
-      brokers: required('KAFKA_BROKERS').split(','),
-      clientId: 'monitor',
-      connectionTimeout: 3_000,
-      authenticationTimeout: 2_000,
-      retry: { retries: 1, initialRetryTime: 300, maxRetryTime: 1_000 },
-    },
+  // Kafka offsets are read in a child process: a known native crash in the
+  // Kafka client's offset fetch must not take the monitor down
+  // (kafka-worker.ts, decision 0011).
+  required('KAFKA_BROKERS');
+  const kafkaLag = new KafkaLagReader({
+    workerPath: join(__dirname, 'kafka-worker.js'),
+    env: { ...process.env, KAFKA_TOPIC: topic, KAFKA_GROUP_ID: groupId },
+    log,
   });
-  const admin = kafka.admin();
-  let adminConnected = false;
-  const connectAdmin = async (): Promise<void> => {
-    try {
-      await admin.connect();
-      adminConnected = true;
-      log('kafka_connected');
-    } catch (err) {
-      log('kafka_connect_failed', { error: (err as Error).message });
-    }
-  };
 
   // ---- one snapshot per scrape --------------------------------------------
   // Every gauge's collect() awaits the same snapshot, so a scrape costs one
@@ -81,15 +72,7 @@ async function main(): Promise<void> {
           log('db_read_failed', { error: (err as Error).message });
           return null;
         }),
-        within(
-          3_000,
-          'kafka read',
-          (async () => {
-            if (!adminConnected) await connectAdmin();
-            if (!adminConnected) return null;
-            return readKafkaLag(admin, topic, groupId);
-          })(),
-        ).catch((err: unknown) => {
+        kafkaLag.read(3_000).catch((err: unknown) => {
           log('kafka_read_failed', { error: (err as Error).message });
           return null;
         }),
@@ -118,6 +101,12 @@ async function main(): Promise<void> {
     });
   };
 
+  mirrorCounter(
+    registry,
+    'monitor_kafka_worker_restarts_total',
+    'Kafka reader child processes that exited unexpectedly and were replaced',
+    () => kafkaLag.restarts,
+  );
   gauge('monitor_source_up', 'Whether the monitor could read each source at this scrape (1) or not (0)', ['source'], (g, s) => {
     g.set({ source: 'postgres' }, s.db ? 1 : 0);
     g.set({ source: 'kafka' }, s.kafka ? 1 : 0);
@@ -164,9 +153,7 @@ async function main(): Promise<void> {
     if (stopping) return;
     stopping = true;
     log('shutdown', { signal });
-    Promise.allSettled([closeServer(server), pool.end(), adminConnected ? admin.disconnect() : Promise.resolve()]).then(() =>
-      process.exit(0),
-    );
+    Promise.allSettled([closeServer(server), pool.end(), kafkaLag.close()]).then(() => process.exit(0));
   };
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT', () => shutdown('SIGINT'));

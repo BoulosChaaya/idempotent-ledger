@@ -1,4 +1,3 @@
-import { KafkaJS } from '@confluentinc/kafka-javascript';
 import type pg from 'pg';
 import { MEMBER_LOCK_NS, PARTITION_COUNT, PARTITION_LOCK_NS } from '../relay/partitions.js';
 
@@ -21,11 +20,6 @@ export interface DbSnapshot {
   ledgerSum: bigint; // I1 live: sum of all balances, must be 0
   projectionLagEntries: bigint; // ledger entries not yet reflected in the projection
   projectorCounters: Record<string, bigint>; // durable totals (applied, duplicate, …)
-}
-
-export interface KafkaPartitionLag {
-  partition: number;
-  lag: number; // messages in the log the consumer group hasn't committed past
 }
 
 // One round trip per question, all read-only. Column-level grants for the
@@ -93,30 +87,4 @@ export async function readDb(db: pg.ClientBase | pg.Pool): Promise<DbSnapshot> {
     projectionLagEntries: BigInt(lag.rows[0]!.lag_entries),
     projectorCounters: Object.fromEntries(counters.rows.map((r) => [r.name, BigInt(r.value)])),
   };
-}
-
-// Consumer lag per Kafka partition: log end offset minus the group's committed
-// offset. A partition the group never committed counts from the log start.
-export async function readKafkaLag(admin: KafkaJS.Admin, topic: string, groupId: string): Promise<KafkaPartitionLag[]> {
-  const [ends, committed] = await Promise.all([
-    // READ_COMMITTED: the same view the projector's consumer has (librdkafka's
-    // default isolation), so lag counts only messages it could actually read.
-    admin.fetchTopicOffsets(topic, { timeout: 2_000, isolationLevel: KafkaJS.IsolationLevel.READ_COMMITTED }),
-    admin.fetchOffsets({ groupId, topics: [topic], timeout: 2_000 }),
-  ]);
-  const byPartition = new Map<number, string>();
-  for (const t of committed) {
-    if (t.topic !== topic) continue;
-    for (const p of t.partitions) byPartition.set(p.partition, p.offset);
-  }
-  return ends
-    .map((e) => {
-      const high = BigInt(e.high);
-      const c = byPartition.get(e.partition);
-      // "-1" (or missing) = nothing committed yet.
-      const from = c === undefined || BigInt(c) < 0n ? BigInt(e.low) : BigInt(c);
-      const lag = high > from ? high - from : 0n;
-      return { partition: e.partition, lag: Number(lag) };
-    })
-    .sort((a, b) => a.partition - b.partition);
 }

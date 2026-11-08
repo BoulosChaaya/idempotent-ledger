@@ -78,6 +78,8 @@ Every label value comes from a small fixed set: route templates, status codes, 1
 - **Kafka consumer lag** per partition: log end offset minus the `projector` group's committed offset, via the Kafka admin API.
 - **Invariants as numbers:** sum of all balances (I1), and the projector's durable counters.
 
+**Kafka offsets are read in a child process.** The Kafka client's native offset fetch segfaults when the group coordinator returns an error (decision 0011). That happens during a Redpanda restart or before the offsets topic exists, which is when the monitor matters most. The child can crash; the monitor counts it (`monitor_kafka_worker_restarts_total`), reports Kafka as down for that scrape, and starts a new child after a backoff.
+
 **Failure behaviour:** each scrape runs one snapshot, shared by every gauge and cached for 1 s. Each source gets 3 s, inside Prometheus's 4 s scrape timeout, so a hung Kafka can't fail the whole scrape. A source that fails **removes** its series and sets `monitor_source_up{source}` to 0: a gap that looks like a problem, not stale numbers that look healthy.
 
 ## 5. Alerts

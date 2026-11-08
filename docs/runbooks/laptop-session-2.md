@@ -168,6 +168,10 @@ docker compose --profile test --profile chaos down -v
 | `port is already allocated` on 9090 | another Prometheus (Project 1?) running | `docker ps`, stop that stack |
 | Prometheus page doesn't load | container not healthy yet | `docker compose ps prometheus`; wait for `healthy` |
 
+## Upstream bug to report (optional, phone time)
+
+The Kafka client crashes (SIGSEGV) when a consumer-group offset fetch returns a group-level error: `@confluentinc/kafka-javascript` 1.11.0, `src/common.cc`, `FromListConsumerGroupOffsetsResult` reads `partitionList->cnt` without a null check. The monitor works around it (decision 0011). Opening an issue at github.com/confluentinc/confluent-kafka-javascript with that file, function and the repro is a real open-source contribution, and the plan's "one real PR to an open-source project" could start there.
+
 ## Solo-developer limits (said plainly)
 - There's no Alertmanager and no on-call: alerts are visible, not delivered. Real paging needs routing, a rota and a second person.
 - Prometheus here is a single instance with 7 days of data. Production runs at least two, or ships data to remote storage.

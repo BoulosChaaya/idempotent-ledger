@@ -4,10 +4,12 @@
 
 import 'reflect-metadata';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { join } from 'node:path';
 import { KafkaJS } from '@confluentinc/kafka-javascript';
 import pg from 'pg';
 import { LedgerService } from '../src/ledger/ledger.service.js';
-import { readDb, readKafkaLag } from '../src/monitor/snapshot.js';
+import { KafkaLagReader } from '../src/monitor/kafka-lag-reader.js';
+import { readDb } from '../src/monitor/snapshot.js';
 import { PARTITION_COUNT } from '../src/relay/partitions.js';
 import { fundedCustomer, newKey, testPool, transferOk } from './helpers.js';
 
@@ -102,23 +104,67 @@ describe('ledger_monitor role limits', () => {
   });
 });
 
+// The child runs straight from source: Node 22 strips the TypeScript types.
+const workerPath = join(__dirname, '../src/monitor/kafka-worker.ts');
+
+describe('monitor Kafka reader isolation', () => {
+  it('survives its Kafka child dying by SIGSEGV, counts it, and starts a new one', async () => {
+    const reader = new KafkaLagReader({
+      workerPath,
+      // A broker nobody listens on: this test is about the process, not Kafka.
+      env: { ...process.env, KAFKA_BROKERS: '127.0.0.1:1', KAFKA_WORKER_ALLOW_CRASH: '1' },
+    });
+    try {
+      await expect(reader.read(8_000)).rejects.toThrow(); // child up, Kafka unreachable
+      reader.crashChildForTest();
+      await expect.poll(() => reader.restarts, { timeout: 5_000 }).toBe(1);
+      // Backing off: no child for ~1 s, reported as an error, not a hang.
+      await expect(reader.read(1_000)).rejects.toThrow('restarting');
+      await new Promise((r) => setTimeout(r, 1_200));
+      // A new child answers (with a Kafka error here), and nothing else crashed.
+      await expect(reader.read(8_000)).rejects.not.toThrow('restarting');
+      expect(reader.restarts).toBe(1);
+    } finally {
+      await reader.close();
+    }
+  }, 30_000);
+});
+
 describe.skipIf(!brokers)('monitor Kafka lag', () => {
   it('reports one lag per topic partition; a group with no commits lags by the whole log', async () => {
     const kafka = new KafkaJS.Kafka({ kafkaJS: { brokers: brokers!.split(','), clientId: 'test-monitor' } });
     const admin = kafka.admin();
     await admin.connect();
+    // Offsets read through the same child process the monitor uses, never
+    // in this process (the native offset-fetch crash, kafka-worker.ts).
+    const reader = new KafkaLagReader({
+      workerPath,
+      env: { ...process.env, KAFKA_GROUP_ID: `test-monitor-${newKey()}`, KAFKA_TOPIC: 'ledger.entries' },
+    });
     try {
       const ends = await admin.fetchTopicOffsets('ledger.entries', {
         isolationLevel: KafkaJS.IsolationLevel.READ_COMMITTED,
       });
-      const lag = await readKafkaLag(admin, 'ledger.entries', `test-monitor-${newKey()}`);
-      expect(lag.map((l) => l.partition)).toEqual(ends.map((e) => e.partition).sort((a, b) => a - b));
-      for (const l of lag) {
+      // A brand-new group can briefly fail while Redpanda creates its offsets
+      // topic; the monitor treats that as "kafka down this scrape".
+      let lag: Awaited<ReturnType<KafkaLagReader['read']>> | undefined;
+      await expect
+        .poll(
+          async () => {
+            lag = await reader.read(5_000).catch(() => undefined);
+            return lag !== undefined;
+          },
+          { timeout: 20_000, interval: 1_000 },
+        )
+        .toBe(true);
+      expect(lag!.map((l) => l.partition)).toEqual(ends.map((e) => e.partition).sort((a, b) => a - b));
+      for (const l of lag!) {
         const e = ends.find((x) => x.partition === l.partition)!;
         expect(l.lag).toBe(Number(BigInt(e.high) - BigInt(e.low)));
       }
     } finally {
+      await reader.close();
       await admin.disconnect();
     }
-  });
+  }, 40_000);
 });
