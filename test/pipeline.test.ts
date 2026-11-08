@@ -48,10 +48,9 @@ describe.skipIf(!brokers)('pipeline on real Redpanda', () => {
   }
 
   it('A5 + A7 hold with two relays, including a relay whose session is cut mid-batch (F14)', async () => {
-    const accts = await Promise.all(Array.from({ length: 5 }, () => fundedCustomer(ledger, 50_000n)));
-    // Include the system accounts that funded them: they appear in events too.
-    const ids = accts.flatMap((a) => [a.id.toString(), a.source.toString()]);
     const dupBefore = await duplicatesCounted();
+    // Filled once the accounts exist; the cut hook reads it.
+    let ids: string[] = [];
 
     const projector = new Projector({
       databaseUrl: projectorUrl!,
@@ -62,6 +61,10 @@ describe.skipIf(!brokers)('pipeline on real Redpanda', () => {
     });
 
     let cut = false;
+    // The cut hook is on BOTH relays and fires once, on whichever first
+    // publishes a batch with our events. With the hook on one relay only, the
+    // other could win the race for the partitions and publish everything, and
+    // the cut would never happen (a flaky test, seen in CI on PR #11).
     const relay = (id: string, withCut: boolean): Relay =>
       new Relay({
         relayId: id,
@@ -88,11 +91,20 @@ describe.skipIf(!brokers)('pipeline on real Redpanda', () => {
             }
           : {}),
       });
-    const relays = [relay('pipe-r1', true), relay('pipe-r2', false)];
+    const relays = [relay('pipe-r1', true), relay('pipe-r2', true)];
 
     await projector.start();
     for (const r of relays) await r.start();
     try {
+      // Traffic only after the two relays have split the partitions, so both
+      // really take part, as the test name says.
+      const splitBy = Date.now() + 20_000;
+      while (!relays.every((r) => r.owned.size === 6) && Date.now() < splitBy) await new Promise((r) => setTimeout(r, 100));
+      expect(relays.map((r) => r.owned.size)).toEqual([6, 6]);
+
+      const accts = await Promise.all(Array.from({ length: 5 }, () => fundedCustomer(ledger, 50_000n)));
+      // Include the system accounts that funded them: they appear in events too.
+      ids = accts.flatMap((a) => [a.id.toString(), a.source.toString()]);
       for (let i = 0; i < 40; i++) {
         const from = accts[i % 5]!;
         const to = accts[(i + 2) % 5]!;

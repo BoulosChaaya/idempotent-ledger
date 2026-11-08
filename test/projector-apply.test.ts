@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import pg from 'pg';
-import { applyEvent, type EntryPosted, recordReject } from '../src/projector/apply.js';
+import { applyBatch, applyEvent, type EntryPosted, recordReject } from '../src/projector/apply.js';
 
 const projectorUrl = process.env.PROJECTOR_DATABASE_URL;
 if (!projectorUrl) throw new Error('PROJECTOR_DATABASE_URL must point at the ledger DB as ledger_projector');
@@ -134,6 +134,76 @@ describe('applyEvent', () => {
     const before = await counters();
     await recordReject(client, { partition: 3, offset: '41', raw: '{"nope":true}', reason: 'test' });
     expect((await counters()).rejected! - before.rejected!).toBe(1);
+  });
+});
+
+describe('applyBatch (one transaction per Kafka batch)', () => {
+  it('the late-zombie log inside ONE batch gives the same result as one by one', async () => {
+    const a = fakeAccount();
+    const [e1, e2, e3] = history(a, [1, 2, 4]) as [EntryPosted, EntryPosted, EntryPosted];
+    const { outcomes } = await applyBatch(client, [e1, e3, e2, e3].map((event) => ({ event })));
+    expect(outcomes).toEqual(['applied', 'early', 'applied', 'applied']);
+    expect(await projection(a)).toEqual({ last_seq: '3', balance: '7' });
+  });
+
+  it('several accounts interleaved in one batch, each applied in its own order', async () => {
+    const a = fakeAccount();
+    const b = fakeAccount();
+    const ha = history(a, [10, 20, 30]);
+    const hb = history(b, [5, -1]);
+    const interleaved = [ha[0]!, hb[0]!, ha[1]!, hb[1]!, ha[2]!];
+    const { counts } = await applyBatch(client, interleaved.map((event) => ({ event })));
+    expect(counts.applied).toBe(5);
+    expect(await projection(a)).toEqual({ last_seq: '3', balance: '60' });
+    expect(await projection(b)).toEqual({ last_seq: '2', balance: '4' });
+  });
+
+  it('F11: a whole batch redelivered (offset never committed) is all duplicates', async () => {
+    const a = fakeAccount();
+    const items = history(a, [1, 1, 1, 1]).map((event) => ({ event }));
+    await applyBatch(client, items);
+    const again = await applyBatch(client, items);
+    expect(again.counts).toMatchObject({ applied: 0, duplicate: 4 });
+    expect(await projection(a)).toEqual({ last_seq: '4', balance: '4' });
+  });
+
+  it('rejects and events mixed in one batch: events applied, rejects kept, all in one commit', async () => {
+    const a = fakeAccount();
+    const [e1, e2] = history(a, [3, 4]) as [EntryPosted, EntryPosted];
+    const before = await counters();
+    const { counts } = await applyBatch(client, [
+      { event: e1 },
+      { reject: { partition: 1, offset: '7', raw: 'garbage', reason: 'not JSON' } },
+      { event: e2 },
+    ]);
+    expect(counts).toMatchObject({ applied: 2, rejected: 1 });
+    expect((await counters()).rejected! - before.rejected!).toBe(1);
+    expect(await projection(a)).toEqual({ last_seq: '2', balance: '7' });
+  });
+
+  it('concurrent batches on different accounts (3 Kafka partitions at once): no deadlock, counters exact', async () => {
+    const before = await counters();
+    const accounts = Array.from({ length: 6 }, fakeAccount);
+    const clients = await Promise.all(
+      accounts.map(async () => {
+        const c = new pg.Client({ connectionString: projectorUrl });
+        await c.connect();
+        return c;
+      }),
+    );
+    try {
+      // Each client applies 5 batches of 10 for its own account, all at once.
+      await Promise.all(
+        accounts.map(async (a, i) => {
+          const h = history(a, Array.from({ length: 50 }, () => 1));
+          for (let b = 0; b < 5; b++) await applyBatch(clients[i]!, h.slice(b * 10, b * 10 + 10).map((event) => ({ event })));
+        }),
+      );
+    } finally {
+      await Promise.all(clients.map((c) => c.end()));
+    }
+    for (const a of accounts) expect(await projection(a)).toEqual({ last_seq: '50', balance: '50' });
+    expect((await counters()).applied! - before.applied!).toBe(300);
   });
 });
 

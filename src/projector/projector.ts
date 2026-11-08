@@ -1,13 +1,24 @@
 import { KafkaJS } from '@confluentinc/kafka-javascript';
 import pg from 'pg';
-import { applyEvent, entryPostedEvent, recordReject } from './apply.js';
+import { applyBatch, type BatchItem, entryPostedEvent } from './apply.js';
 
 // Consumes ledger.entries and maintains the projection (outbox-design.md §5).
 //
-// Per message: parse → apply in one DB transaction → THEN commit the Kafka
-// offset. Never the other way round: committing first and crashing before the
-// DB commit would lose the event. The order chosen can only cause a
-// redelivery, and applyEvent turns redeliveries into no-ops (F11).
+// Per batch (up to MAX_BATCH messages of one Kafka partition): parse → apply
+// in one DB transaction → THEN commit the Kafka offset after the batch's last
+// message. Never the other way round: committing first and crashing before the
+// DB commit would lose events. The order chosen can only cause a redelivery,
+// and the seq rule turns redeliveries into counted duplicates (F11).
+//
+// Batching was added after the first laptop chaos run (F13): one transaction
+// and one offset commit per EVENT kept the projector far behind the writers
+// (~615 events/s in), so audits saw lag. The rule itself is unchanged.
+
+// Several Kafka partitions are processed at once. Safe: an account's events
+// all live in one Kafka partition (key = account id), so concurrent batches
+// never touch the same account.
+const PARTITIONS_CONCURRENTLY = 3;
+const MAX_BATCH = 200;
 
 export interface ProjectorOptions {
   databaseUrl: string;
@@ -21,7 +32,7 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 const backoffMs = (attempt: number): number => Math.random() * Math.min(5_000, 100 * 2 ** attempt);
 
 export class Projector {
-  readonly stats = { applied: 0, duplicate: 0, early: 0, rejected: 0, dbRetries: 0 };
+  readonly stats = { applied: 0, duplicate: 0, early: 0, rejected: 0, batches: 0, dbRetries: 0 };
   private readonly pool: pg.Pool;
   private readonly consumer: KafkaJS.Consumer;
   private readonly log: (event: string, fields?: Record<string, unknown>) => void;
@@ -33,7 +44,7 @@ export class Projector {
       ((event, fields = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), svc: 'projector', event, ...fields })));
     this.pool = new pg.Pool({
       connectionString: opts.databaseUrl,
-      max: 2,
+      max: PARTITIONS_CONCURRENTLY + 1, // one per concurrent batch, plus a spare
       connectionTimeoutMillis: 2_000,
       application_name: 'projector',
     });
@@ -57,6 +68,8 @@ export class Projector {
         // Offsets are committed by hand, after the DB commit (see above).
         autoCommit: false,
       },
+      // Messages handed to eachBatch at most at a time (client default: 32).
+      'js.consumer.max.batch.size': MAX_BATCH,
     });
   }
 
@@ -74,9 +87,12 @@ export class Projector {
     if (this.stopping) return;
     await this.consumer.subscribe({ topics: [this.opts.topic] });
     this.log('started', { topic: this.opts.topic, group: this.opts.groupId });
-    // One message at a time per partition (the default), so each partition is
-    // applied in log order, which is what the seq rule expects.
-    void this.consumer.run({ eachMessage: (p) => this.handle(p) });
+    // Each Kafka partition's messages arrive in log order within a batch and
+    // batch after batch, which is what the seq rule expects.
+    void this.consumer.run({
+      partitionsConsumedConcurrently: PARTITIONS_CONCURRENTLY,
+      eachBatch: (p) => this.handleBatch(p),
+    });
   }
 
   async stop(): Promise<void> {
@@ -89,36 +105,43 @@ export class Projector {
     await this.pool.end();
   }
 
-  private async handle({ topic, partition, message }: KafkaJS.EachMessagePayload): Promise<void> {
-    const raw = message.value?.toString() ?? '';
-    const parsed = (() => {
-      try {
-        return entryPostedEvent.safeParse(JSON.parse(raw));
-      } catch {
-        return { success: false as const, error: new Error('not JSON') };
-      }
-    })();
+  private async handleBatch({ batch }: KafkaJS.EachBatchPayload): Promise<void> {
+    const { topic, partition, messages } = batch;
+    if (messages.length === 0) return;
 
-    await this.withDbRetry(async (client) => {
-      if (!parsed.success) {
-        await recordReject(client, { partition, offset: message.offset, raw, reason: String(parsed.error) });
-        this.stats.rejected++;
-        this.log('rejected', { partition, offset: message.offset });
-        return;
-      }
-      const outcome = await applyEvent(client, parsed.data);
-      this.stats[outcome]++;
-      if (outcome !== 'applied') {
-        this.log(outcome, { account: parsed.data.account_id, seq: parsed.data.account_seq, partition, offset: message.offset });
+    const items: BatchItem[] = messages.map((message) => {
+      const raw = message.value?.toString() ?? '';
+      try {
+        const parsed = entryPostedEvent.safeParse(JSON.parse(raw));
+        if (parsed.success) return { event: parsed.data };
+        return { reject: { partition, offset: message.offset, raw, reason: String(parsed.error) } };
+      } catch {
+        return { reject: { partition, offset: message.offset, raw, reason: 'not JSON' } };
       }
     });
 
-    // The DB transaction is committed; now the offset. If this commit fails,
-    // the message comes again later and is counted as a duplicate.
+    let result: Awaited<ReturnType<typeof applyBatch>> | undefined;
+    await this.withDbRetry(async (client) => {
+      result = await applyBatch(client, items);
+    });
+    const { counts } = result!;
+    this.stats.batches++;
+    this.stats.applied += counts.applied;
+    this.stats.duplicate += counts.duplicate;
+    this.stats.early += counts.early;
+    this.stats.rejected += counts.rejected;
+    if (counts.duplicate + counts.early + counts.rejected > 0) {
+      this.log('skipped', { partition, first: messages[0]!.offset, size: messages.length, ...counts });
+    }
+
+    // The DB transaction is committed; now the offset after the batch's last
+    // message. If this commit fails, the batch comes again later and every
+    // event in it is counted as a duplicate.
+    const last = messages[messages.length - 1]!;
     try {
-      await this.consumer.commitOffsets([{ topic, partition, offset: (BigInt(message.offset) + 1n).toString() }]);
+      await this.consumer.commitOffsets([{ topic, partition, offset: (BigInt(last.offset) + 1n).toString() }]);
     } catch (err) {
-      this.log('offset_commit_failed', { partition, offset: message.offset, error: (err as Error).message });
+      this.log('offset_commit_failed', { partition, offset: last.offset, error: (err as Error).message });
     }
   }
 
