@@ -1,0 +1,122 @@
+# Observability design (Phase 5)
+
+Phases 0–4 proved the ledger survives 16 failure modes, but every proof came from audit SQL run **after** the fact. Phase 5 makes the system's state visible **while** it runs: what's happening, where it's stuck, and whether the money invariants still hold.
+
+All numbers are laptop numbers (HP dv6, i7-2630QM, 8 GB) from synthetic load.
+
+## 1. What it must answer
+
+| Question | Signal | Where it comes from |
+|---|---|---|
+| Is the API healthy, and how fast? | request rate, errors, latency per route (RED) | API `/metrics` |
+| Is the API about to shed load (F12)? | DB pool total / idle / **waiting** | API `/metrics` |
+| What did clients get back? | transfers by outcome, replays separately | API `/metrics` |
+| Is the outbox draining? | unsent rows and oldest unsent age, per partition | monitor |
+| Do all 12 partitions have exactly one owner (A8)? | partitions owned, max owners per partition, live relays | monitor |
+| Is the projector keeping up? | entries not yet projected; Kafka consumer lag per partition | monitor |
+| How long from transfer to projected balance? | end-to-end lag histogram | projector `/metrics` |
+| Is money conserved (I1)? | sum of all balances | monitor |
+| Is each relay doing work? | published, marked, fenced, publish failures, session resets | relay `/metrics` |
+| Is Redpanda healthy? | broker metrics | Redpanda `/public_metrics` (prebuilt) |
+
+## 2. Plan: one PR per piece, tested on the laptop as each lands
+
+| PR | Branch | What | Laptop check |
+|---|---|---|---|
+| 5a | `p5/metrics` | Prometheus metrics in every process, the monitor exporter, Prometheus with alert rules | `./scripts/metrics-check.sh` |
+| 5b | `p5/grafana` | Grafana, provisioned as code: one dashboard for the pipeline | dashboard during one chaos scenario |
+| 5c | `p5/tracing` | OpenTelemetry traces: API → outbox row → relay → Redpanda → projector, one trace per transfer | follow one transfer in Jaeger |
+| 5d | `p5/k6` | k6 load test, p50/p95/p99 recorded | k6 run, numbers into `docs/perf/` |
+| 5e | `p5/dashboard` | Thin Next.js dashboard: balances, recent transfers, outbox lag, consumer lag | open it during load |
+| 5f | `p5/game-day` | Game day: a script breaks something at random; find it from dashboards and logs only; incident report | the game day itself |
+
+README, runbook and demo video close the phase, written only from measured results.
+
+## 3. Metrics: how each process exports them
+
+```mermaid
+flowchart LR
+  subgraph host["laptop (127.0.0.1 only)"]
+    you["browser"]
+  end
+  subgraph net["Compose network (not published)"]
+    api["api :3000<br/>metrics :9464"]
+    r1["relay-1 :9464"]
+    r2["relay-2 :9464"]
+    r3["relay-3 :9464"]
+    proj["projector :9464"]
+    mon["monitor :9464"]
+    rp["redpanda :9644"]
+    pg[("postgres")]
+    prom["prometheus :9090"]
+  end
+  you -- "3000 (API)" --> api
+  you -- "9090 (UI)" --> prom
+  prom -- "scrape every 5 s" --> api & r1 & r2 & r3 & proj & mon & rp
+  mon -- "ledger_monitor (read-only)" --> pg
+  mon -- "admin: offsets" --> rp
+```
+
+- **Client:** `@prometheus-io/client`, the Prometheus project's Node client (decision 0010).
+- **One registry per process**, created in `src/metrics/metrics.ts`. Every series carries `service="api"` (or relay, projector, monitor), and Prometheus adds `job` and `instance`.
+- **Metrics on their own port (9464), never published to the host.** The API port is reachable from the host; metrics show pool sizes, error rates and partition ownership, which no client should read. Only Prometheus, on the internal network, scrapes them.
+- **API:** one Fastify `onResponse` hook (`src/metrics/api-metrics.ts`) records latency per **route template** (`/accounts/:id`, never `/accounts/42`) and maps `POST /transfers` status codes to business outcomes. No controller code knows metrics exist.
+- **Relays and projector:** they already keep `stats` counters for tests and chaos logs. `mirrorCounter` exports those at scrape time, so the relay and projector logic is unchanged. The projector gets one small seam (`ProjectorObserver`) for its two histograms.
+- **The end-to-end SLI:** `projector_event_lag_seconds`, from the ledger transaction that wrote an entry to the projector applying it. It covers outbox wait, relay, Redpanda and projector in one number. It's measured from `created_at`, the transaction's start time, so it includes the transaction itself (milliseconds). Writer and projector share one clock here; across machines it would include clock skew.
+
+### Cardinality rules
+
+Every label value comes from a small fixed set: route templates, status codes, 12 partition numbers, a handful of outcomes. Never an account id, idempotency key, transfer id or raw URL: each new value is a new time series, and unbounded labels are the most common way to take Prometheus down.
+
+## 4. The monitor: signals no single service can report about itself
+
+`src/monitor/` is a small exporter with its own read-only DB role (decision 0011). It exists because the most important questions are about **the system**, and the processes that could answer them are the ones that fail:
+
+- **Outbox backlog and age per partition.** When every relay is down (F07), relays report nothing. Backlog has to be read from the database by something else.
+- **Partition ownership** from `pg_locks`, the same query the chaos audits use for A8, now continuous.
+- **Projection lag** = entries written (`SUM(accounts.entry_seq)`) minus entries projected (`SUM(projected_accounts.last_seq)`). It reads one row per account, not the entry history.
+- **Kafka consumer lag** per partition: log end offset minus the `projector` group's committed offset, via the Kafka admin API.
+- **Invariants as numbers:** sum of all balances (I1), and the projector's durable counters.
+
+**Failure behaviour:** each scrape runs one snapshot, shared by every gauge and cached for 1 s. Each source gets 3 s, inside Prometheus's 4 s scrape timeout, so a hung Kafka can't fail the whole scrape. A source that fails **removes** its series and sets `monitor_source_up{source}` to 0: a gap that looks like a problem, not stale numbers that look healthy.
+
+## 5. Alerts
+
+Rules live in `observability/prometheus/alerts.yml`. There is no Alertmanager on the laptop, so nothing pages anyone; firing alerts show on Prometheus's Alerts page (and on the Grafana dashboard in 5b). Each rule maps to an invariant or a chaos scenario:
+
+| Alert | Fires when | Maps to |
+|---|---|---|
+| LedgerSumNotZero | sum of balances ≠ 0, one sample | I1 |
+| PartitionOwnedTwice | any partition has > 1 lock holder | A8, F14 |
+| ProjectionBalanceMismatch | a **new** balance mismatch in 5 min | projector correctness |
+| PartitionsUnowned | < 12 owned for 30 s | F07, F13, F16 |
+| OutboxStalled | oldest unsent row > 30 s, for 30 s | F07, F09 |
+| ProjectionLagging | > 1,000 entries behind for 1 min | F11, projector throughput |
+| TransfersRetryable | > 1 transfer/s answered 503 for 30 s | F12, Postgres down |
+| TargetDown, MonitorSourceDown | a scrape target or a monitor source is down | any process crash |
+
+Correctness alerts fire on one sample (`for` omitted): one bad sample is already a bug. Availability alerts wait (`for: 30s`) so a single slow scrape doesn't fire them.
+
+## 6. Security choices
+
+- **Least privilege for the monitor:** column-level `SELECT` only (`migration 20261108000005`). It can't read transfers, entries, idempotency keys, stored responses or event payloads. The role is read-only (`default_transaction_read_only`), every statement is cut off at 2 s, and idle sessions at 60 s. The tests prove all three (`test/monitor.test.ts`).
+- **Nothing new published to the internet:** Prometheus's UI binds to `127.0.0.1:9090` only. The metrics ports aren't published at all.
+- **Prometheus without its dangerous endpoints:** no `--web.enable-lifecycle` (HTTP shutdown/reload) and no `--web.enable-admin-api` (HTTP data deletion).
+- **Pinned images and versions:** `prom/prometheus:v3.16.0`; the client library at an exact version in `package.json`.
+- **Config checked in CI:** `promtool check config` validates the scrape config and every alert rule before anything runs.
+
+## 7. What this does not do
+
+- **No long-term storage or high availability.** One Prometheus, 7 days or 1 GB, whichever comes first. Production would run at least two Prometheus servers, or ship to remote storage.
+- **No paging.** A real on-call needs Alertmanager routing and a human rota; that's a team, not a solo laptop.
+- **No Postgres internals yet** (buffer hit rate, WAL, vacuum). `postgres_exporter` adds them if a scenario needs them.
+- **No auth on Prometheus's UI.** It's reachable from the laptop only. Exposed anywhere else, it would need a reverse proxy with auth and TLS.
+
+## References
+
+- Prometheus naming and labels: https://prometheus.io/docs/practices/naming/
+- Histograms and quantiles: https://prometheus.io/docs/practices/histograms/
+- Alerting rules: https://prometheus.io/docs/prometheus/latest/configuration/alerting_rules/
+- RED method (Tom Wilkie): https://grafana.com/blog/2018/08/02/the-red-method-how-to-instrument-your-services/
+- USE method (Brendan Gregg): https://www.brendangregg.com/usemethod.html
+- Google SRE book, "Monitoring Distributed Systems": https://sre.google/sre-book/monitoring-distributed-systems/

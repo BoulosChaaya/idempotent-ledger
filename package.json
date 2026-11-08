@@ -20,6 +20,7 @@
     "@nestjs/common": "12.4.0",
     "@nestjs/core": "12.4.0",
     "@nestjs/platform-fastify": "12.4.0",
+    "@prometheus-io/client": "0.16.1",
     "fastify": "5.12.8",
     "pg": "8.23.1",
     "reflect-metadata": "0.2.2",

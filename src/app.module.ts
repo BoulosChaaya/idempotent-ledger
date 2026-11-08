@@ -5,9 +5,10 @@ import { HealthController } from './health/health.controller.js';
 import { HttpErrorFilter } from './http-error.filter.js';
 import { LedgerController } from './ledger/ledger.controller.js';
 import { LedgerService } from './ledger/ledger.service.js';
+import { MetricsModule } from './metrics/api-metrics.js';
 
 @Module({
-  imports: [DbModule],
+  imports: [DbModule, MetricsModule],
   controllers: [HealthController, LedgerController],
   providers: [LedgerService, { provide: APP_FILTER, useClass: HttpErrorFilter }],
 })

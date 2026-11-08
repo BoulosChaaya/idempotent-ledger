@@ -31,6 +31,7 @@ jobs:
             echo "LEDGER_APP_PASSWORD=$(openssl rand -hex 24)"
             echo "LEDGER_RELAY_PASSWORD=$(openssl rand -hex 24)"
             echo "LEDGER_PROJECTOR_PASSWORD=$(openssl rand -hex 24)"
+            echo "LEDGER_MONITOR_PASSWORD=$(openssl rand -hex 24)"
             echo "DB_POOL_MAX=10"
           } > .env
 
@@ -39,6 +40,11 @@ jobs:
 
       - name: Typecheck
         run: docker compose run --rm --no-deps test pnpm typecheck
+
+      # promtool ships in the Prometheus image: a typo in a rule or scrape
+      # config fails here, not silently on the laptop.
+      - name: Validate Prometheus config and alert rules
+        run: docker compose run --rm --no-deps --entrypoint promtool prometheus check config /etc/prometheus/prometheus.yml
 
       - name: Start stack (postgres, redpanda, migrate, api)
         run: docker compose up -d --wait --wait-timeout 180 redpanda api
@@ -57,6 +63,9 @@ jobs:
 
       - name: Pipeline end to end (3 relays + projector, HTTP transfers, A5/A7)
         run: ./scripts/e2e-pipeline.sh
+
+      - name: Metrics end to end (every target up, invariants and lag through Prometheus)
+        run: ./scripts/metrics-check.sh
 
       # Proves the chaos harness itself works on Docker before it's used on the
       # laptop. Short runs, CI numbers: the real evidence comes from the laptop.
