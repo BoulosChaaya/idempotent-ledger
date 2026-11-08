@@ -3,8 +3,9 @@
 #   docker compose run --rm test                  # integration tests (run BEFORE relays:
 #                                                 #  the relay tests need the partitions free)
 #   docker compose up -d relay-1 relay-2 relay-3 projector  # outbox → Redpanda → projection
-#   docker compose up -d --wait monitor prometheus grafana   # metrics + dashboard (observability-design.md)
-# Only the API, Prometheus's UI and Grafana are published, and only on 127.0.0.1
+#   docker compose up -d --wait monitor prometheus grafana   # metrics + Grafana (observability-design.md)
+#   docker compose up -d --wait dashboard                    # operator page, 127.0.0.1:3002
+# Only the API and the UIs (Prometheus, Grafana, Jaeger, dashboard) are published, and only on 127.0.0.1
 # (design.md §9). Every service's metrics port (9464) stays on the internal network.
 
 name: idempotent-ledger
@@ -263,6 +264,27 @@ services:
       - ./observability/jaeger/config.yaml:/etc/jaeger/config.yaml:ro
     ports:
       - "127.0.0.1:16686:16686"
+    restart: "no"
+
+  # Operator dashboard (Phase 5e, decision 0014): http://127.0.0.1:3002.
+  # Read-only. Its server calls the ledger API and Prometheus on the Compose
+  # network; the browser only ever talks to this one origin.
+  dashboard:
+    build:
+      context: ./dashboard
+    environment:
+      LEDGER_API_URL: http://api:3000
+      PROMETHEUS_URL: http://prometheus:9090
+    ports:
+      - "127.0.0.1:3002:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
     restart: "no"
 
   # Chaos load generator (src/chaos/load.ts), only with --profile chaos.

@@ -68,6 +68,9 @@ jobs:
       - name: Metrics and dashboard end to end (targets up, invariants through Prometheus, Grafana provisioned)
         run: ./scripts/metrics-check.sh
 
+      - name: Operator dashboard end to end (real data, security headers, no internal addresses leaked)
+        run: ./scripts/dashboard-check.sh
+
       - name: Tracing end to end (one transfer's trace through api, relay and projector in Jaeger)
         run: ./scripts/trace-check.sh
 

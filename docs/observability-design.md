@@ -27,7 +27,7 @@ All numbers are laptop numbers (HP dv6, i7-2630QM, 8 GB) from synthetic load.
 | 5b | `p5/grafana` | Grafana, provisioned as code: one dashboard for the pipeline; `OBSERVE=1` for chaos runs | `OBSERVE=1` F13, watched on the dashboard |
 | 5c | `p5/tracing` | OpenTelemetry traces: API → outbox row → relay → Redpanda → projector, one trace per transfer; Jaeger | `./scripts/trace-check.sh`, then one transfer followed in Jaeger |
 | 5d | `p5/k6` | k6 load test, p50/p95/p99 recorded | k6 run, numbers into `docs/perf/` |
-| 5e | `p5/dashboard` | Thin Next.js dashboard: balances, recent transfers, outbox lag, consumer lag | open it during load |
+| 5e | `p5/dashboard` | Thin Next.js dashboard: balances (ledger beside projection), recent transfers, outbox and consumer lag | `./scripts/dashboard-check.sh`, then open it during an `OBSERVE=1` run |
 | 5f | `p5/game-day` | Game day: a script breaks something at random; find it from dashboards and logs only; incident report | the game day itself |
 
 README, runbook and demo video close the phase, written only from measured results.
@@ -160,6 +160,39 @@ flowchart LR
 - **Laptop-bounded:** Jaeger keeps traces in memory, capped at 20,000 (the upstream default is 100,000). The SDK's export queue is bounded and drops when full, so a dead Jaeger can never block a transfer.
 - **What it doesn't do:** no tail-based sampling (keep the slow or failed traces, drop the rest), which needs a collector tier between services and Jaeger. Production would add one; here services export straight to Jaeger.
 
+## 10. The operator dashboard: one page, read-only (PR 5e, decision 0014)
+
+**http://127.0.0.1:3002**. Grafana answers "how is the system behaving over time". This page answers what an operator or a reviewer asks first: **is the money right, is the pipeline flowing, what just moved?**
+
+| Section | Shows | From |
+|---|---|---|
+| Money | ledger sum (must be 0.00), firing alerts | Prometheus (monitor) |
+| Pipeline | outbox unsent and oldest age, partitions owned, Kafka lag, projection lag, write → projected p95 | Prometheus (monitor, projector) |
+| Balances | newest 20 accounts: ledger balance **beside** the projection's, with "in sync", "N behind" or "MISMATCH" | `GET /accounts` |
+| Recent transfers | newest 20 | `GET /transfers` |
+
+```mermaid
+flowchart LR
+  browser["browser<br/>(127.0.0.1:3002)"] -- "HTML only, same origin" --> next["dashboard: Next.js 16 server<br/>(Server Components)"]
+  next -- "GET /accounts, /transfers" --> api["ledger API"]
+  next -- "PromQL instant queries" --> prom["Prometheus"]
+```
+
+- **A backend-for-frontend.** The page is rendered on the Next server for every request. The browser gets HTML from one origin and never talks to the API or Prometheus, which stay unpublished internals. `server-only` makes the build fail if the data code is ever imported into a client component.
+- **Read-only, end to end:**
+  - The page has no forms, mutations or server actions.
+  - The two new API endpoints only read, and are bounded: `limit` 1–100, unknown parameters rejected with 400.
+  - `GET /transfers` uses a new index on `(created_at, id)` (migration 0007), so a refresh every 5 s never sorts the table.
+- **Honest under failure.** Each source has a 2 s timeout and fails alone. A dead source shows "unavailable", never 0: an empty outbox and an unreachable monitor must not look the same.
+- **Money is never a float.** Cents arrive as strings and are formatted with BigInt (decision 0001).
+- **Security headers:**
+  - **CSP:** a per-request nonce (`proxy.ts`, from the Next.js 16 CSP guide). No inline styles or scripts, `frame-ancestors 'none'`, `connect-src 'self'`.
+  - **Other headers:** `X-Powered-By` removed; `nosniff`, `no-referrer` and `Cache-Control: no-store` on every response.
+  - **Telemetry:** Next.js's anonymous telemetry is disabled in the image.
+  - **Checked end to end:** `dashboard-check.sh` checks every header, that every script carries the nonce, and that no internal address reaches the browser.
+- **Refresh:** `router.refresh()` every 5 s, paused while the tab is hidden.
+- **What it doesn't do:** no login. It's bound to 127.0.0.1 like the other UIs; anywhere else it would need authentication before anything else.
+
 ## References
 
 - Prometheus naming and labels: https://prometheus.io/docs/practices/naming/
@@ -172,4 +205,6 @@ flowchart LR
 - W3C Trace Context: https://www.w3.org/TR/trace-context/
 - OpenTelemetry messaging spans (producer/consumer, links for batches): https://opentelemetry.io/docs/specs/semconv/messaging/messaging-spans/
 - OpenTelemetry sampling: https://opentelemetry.io/docs/concepts/sampling/
+- Next.js 16 docs, bundled in `dashboard/node_modules/next/dist/docs` (self-hosting, `output: 'standalone'`, Content Security Policy, `useRouter().refresh()`)
+- Backend for frontend pattern: https://samnewman.io/patterns/architectural/bff/
 - Grafana dashboard best practices: https://grafana.com/docs/grafana/latest/dashboards/build-dashboards/best-practices/

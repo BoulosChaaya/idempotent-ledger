@@ -27,6 +27,16 @@ export interface Transfer {
   created_at: Date;
 }
 
+export interface AccountView {
+  id: string;
+  kind: 'customer' | 'system';
+  balance: string; // ledger (source of truth)
+  entry_seq: string;
+  projected_balance: string | null; // the projector's view, null if not seen yet
+  projected_seq: string | null;
+  created_at: Date;
+}
+
 export interface TransferCommand {
   idempotencyKey: string;
   fromAccountId: bigint;
@@ -71,6 +81,37 @@ export class LedgerService {
       const account = rows[0];
       if (!account) throw new LedgerError('account_not_found', `account ${id} not found`);
       return account;
+    });
+  }
+
+  // Newest accounts with their ledger balance next to the projection's view
+  // of it (Phase 5e dashboard). Both come from one snapshot, so a difference
+  // means projection lag, never a torn read. LEFT JOIN: an account the
+  // projector hasn't seen yet shows null.
+  async listAccounts(limit: number): Promise<AccountView[]> {
+    return withTransaction(this.pool, async (tx) => {
+      const { rows } = await tx.query<AccountView>(
+        `SELECT a.id::text, a.kind, a.balance::text, a.entry_seq::text,
+                p.balance::text AS projected_balance, p.last_seq::text AS projected_seq,
+                a.created_at
+         FROM accounts a LEFT JOIN projected_accounts p ON p.account_id = a.id
+         ORDER BY a.id DESC LIMIT $1`,
+        [limit],
+      );
+      return rows;
+    });
+  }
+
+  // Newest transfers, by the index on (created_at, id) (migration 0007).
+  async listTransfers(limit: number): Promise<Transfer[]> {
+    return withTransaction(this.pool, async (tx) => {
+      const { rows } = await tx.query<Transfer>(
+        `SELECT id, from_account::text AS from_account_id, to_account::text AS to_account_id,
+                amount::text, created_at
+         FROM transfers ORDER BY created_at DESC, id DESC LIMIT $1`,
+        [limit],
+      );
+      return rows;
     });
   }
 
