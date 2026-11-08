@@ -1,0 +1,15 @@
+# Grafana's data source, defined as code (observability-design.md §8).
+# https://grafana.com/docs/grafana/latest/administration/provisioning/#data-sources
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus # the dashboard JSON refers to this uid, not the name
+    type: prometheus
+    access: proxy # Grafana's server queries Prometheus; the browser never talks to it
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 5s # matches scrape_interval, so $__rate_interval is never shorter than 4 scrapes
+      httpMethod: POST

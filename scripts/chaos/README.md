@@ -29,6 +29,8 @@ The exit code is 0 only if every audit passes. Results go into `docs/chaos/<scen
 | F16-relay-frozen.sh | relay paused with connection open | 3 |
 | PROOF.sh | plan proof, 3 runs in a row | 15 |
 
+**Watch a run:** prefix any script with `OBSERVE=1` to also start the monitor, Prometheus and Grafana (http://127.0.0.1:3001, dashboard "Ledger pipeline"). After the audit, the script lists every alert that fired during the run and saves it as `alerts-fired.txt`. Off by default, so plain runs stay comparable with the Phase 4 evidence.
+
 Tuning knobs (env): `WORKERS`, `DURATION_S`, `ACCOUNTS`, `TIMEOUT_MS`, `FIRST_ATTEMPT_TIMEOUT_MS`, `DUP_RETRY_PCT`, `DUPES_IN_FLIGHT`, `FUNDING`.
 
 Chaos flags (`src/chaos/flags.ts`) are off unless a script sets them: `CHAOS_LOCK_ORDER=from_to` (F01), `CHAOS_CRASH_AFTER_PUBLISH=N` (F08), `CHAOS_NO_LISTEN=1` (F10). A service running with one logs `CHAOS_FLAGS_ON` at startup.

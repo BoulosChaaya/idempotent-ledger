@@ -3,8 +3,8 @@
 #   docker compose run --rm test                  # integration tests (run BEFORE relays:
 #                                                 #  the relay tests need the partitions free)
 #   docker compose up -d relay-1 relay-2 relay-3 projector  # outbox → Redpanda → projection
-#   docker compose up -d --wait monitor prometheus           # metrics (observability-design.md)
-# Only the API and Prometheus's UI are published, and only on 127.0.0.1
+#   docker compose up -d --wait monitor prometheus grafana   # metrics + dashboard (observability-design.md)
+# Only the API, Prometheus's UI and Grafana are published, and only on 127.0.0.1
 # (design.md §9). Every service's metrics port (9464) stays on the internal network.
 
 name: idempotent-ledger
@@ -204,6 +204,40 @@ services:
       retries: 20
     restart: "no"
 
+  # Dashboards (observability-design.md §8). http://127.0.0.1:3001, user admin,
+  # password GRAFANA_ADMIN_PASSWORD from .env. Data source and dashboard are
+  # provisioned from git and read-only in the UI.
+  grafana:
+    image: grafana/grafana:13.2.5
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set in .env}
+      # Nobody signs up, nobody gets in without the password.
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      # No calls home from a laptop lab: usage stats, update checks, news, avatars.
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/ledger-pipeline.json
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3001:3000"
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health || curl -fsS http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: "no"
+
   # Chaos load generator (src/chaos/load.ts), only with --profile chaos.
   # Scripts pass its settings with -e; see scripts/chaos/lib.sh start_load.
   load:
@@ -241,3 +275,4 @@ volumes:
   pgdata:
   redpanda:
   promdata:
+  grafana:
