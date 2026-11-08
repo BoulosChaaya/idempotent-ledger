@@ -1,11 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
+import { SpanStatusCode, trace } from '@opentelemetry/api';
 import type { Pool, PoolClient } from 'pg';
 import { chaos } from '../chaos/flags.js';
 import { PG_POOL } from '../db/db.module.js';
 import { withTransaction } from '../db/transaction.js';
 import { LedgerError } from './errors.js';
 import { claimKey, fingerprint, type StoredResponse, storeResponse } from './idempotency.js';
+import { currentTraceParent } from '../telemetry/propagation.js';
+
+// No-op unless tracing is on (src/telemetry/tracing.ts).
+const tracer = trace.getTracer('idempotent-ledger');
 
 export interface Account {
   id: string;
@@ -92,17 +97,33 @@ export class LedgerService {
       amount: cmd.amount,
     });
 
-    return withTransaction(this.pool, async (tx) => {
-      // Step 1
-      const claim = await claimKey(tx, cmd.idempotencyKey, print);
-      if (claim.kind === 'replay') return { ...claim.response, replayed: true };
+    // One span for the whole write path; the pg instrumentation nests each
+    // query under it, and step 5 stores its context in the outbox rows, so
+    // the relay and projector continue THIS trace (decision 0013). Amounts,
+    // account ids and the idempotency key stay out of span attributes.
+    return tracer.startActiveSpan('ledger.transfer', async (span) => {
+      try {
+        const outcome = await withTransaction(this.pool, async (tx) => {
+          // Step 1
+          const claim = await claimKey(tx, cmd.idempotencyKey, print);
+          if (claim.kind === 'replay') return { ...claim.response, replayed: true };
 
-      // Steps 2–5
-      const response = await applyTransfer(tx, cmd);
+          // Steps 2–5
+          const response = await applyTransfer(tx, cmd);
 
-      // Step 6
-      await storeResponse(tx, cmd.idempotencyKey, response);
-      return { ...response, replayed: false };
+          // Step 6
+          await storeResponse(tx, cmd.idempotencyKey, response);
+          return { ...response, replayed: false };
+        });
+        span.setAttributes({ 'ledger.transfer.status': outcome.status, 'ledger.transfer.replayed': outcome.replayed });
+        return outcome;
+      } catch (err) {
+        span.recordException(err as Error);
+        span.setStatus({ code: SpanStatusCode.ERROR, message: (err as Error).message });
+        throw err;
+      } finally {
+        span.end();
+      }
     });
   }
 }
@@ -196,6 +217,9 @@ export interface EntryPostedEvent {
 }
 
 async function insertEvents(tx: PoolClient, transfer: Transfer, postings: Posting[]): Promise<void> {
+  // The active trace context (the ledger.transfer span), or null when tracing
+  // is off. The relay continues the trace from it (decision 0013).
+  const traceParent = currentTraceParent();
   for (const p of postings) {
     const event: EntryPostedEvent = {
       event_id: randomUUID(),
@@ -208,8 +232,8 @@ async function insertEvents(tx: PoolClient, transfer: Transfer, postings: Postin
       created_at: transfer.created_at.toISOString(),
     };
     await tx.query(
-      `INSERT INTO outbox (event_id, aggregate_id, event_type, payload) VALUES ($1, $2, $3, $4)`,
-      [event.event_id, event.account_id, event.event_type, JSON.stringify(event)],
+      `INSERT INTO outbox (event_id, aggregate_id, event_type, payload, trace_parent) VALUES ($1, $2, $3, $4, $5)`,
+      [event.event_id, event.account_id, event.event_type, JSON.stringify(event), traceParent],
     );
   }
   // Wakes the relays. Postgres delivers NOTIFY only when this transaction

@@ -269,7 +269,7 @@ export class Relay {
     // 1. Read. The lock predicate is a fence against our own bugs: if local
     //    state thinks we own p but Postgres says we don't, we read nothing.
     const { rows } = await s.query<OutboxRow>(
-      `SELECT o.id::text, o.partition, o.aggregate_id, o.payload::text AS payload
+      `SELECT o.id::text, o.partition, o.aggregate_id, o.payload::text AS payload, o.trace_parent
        FROM outbox o
        WHERE o.partition = $1 AND o.sent_at IS NULL AND ${holdsPartitionLock('$1')}
        ORDER BY o.id

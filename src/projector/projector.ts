@@ -1,5 +1,7 @@
 import { KafkaJS } from '@confluentinc/kafka-javascript';
+import { type Link, type Span, SpanKind, SpanStatusCode, context, trace } from '@opentelemetry/api';
 import pg from 'pg';
+import { contextFromTraceParent } from '../telemetry/propagation.js';
 import { applyBatch, type BatchItem, entryPostedEvent } from './apply.js';
 
 // Consumes ledger.entries and maintains the projection (outbox-design.md §5).
@@ -37,6 +39,9 @@ export interface ProjectorObserver {
   // An event was applied: how long after the ledger transaction that wrote it.
   eventApplied(lagSeconds: number): void;
 }
+
+// No-op unless tracing is on (src/telemetry/tracing.ts).
+const tracer = trace.getTracer('idempotent-ledger');
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const backoffMs = (attempt: number): number => Math.random() * Math.min(5_000, 100 * 2 ** attempt);
@@ -130,12 +135,65 @@ export class Projector {
       }
     });
 
+    // Tracing (decision 0013): one CONSUMER span per message, a child of the
+    // relay's send span from the message's traceparent header, so it lands in
+    // the transfer's own trace. One batch span holds the DB work (the pg
+    // queries nest under it) and LINKS to every message's context: a batch
+    // has many parents, and links are how OpenTelemetry records fan-in.
+    const messageSpans: (Span | null)[] = messages.map((m) => {
+      const header = m.headers?.traceparent;
+      const raw = Array.isArray(header) ? header[0] : header;
+      if (raw === undefined) return null;
+      return tracer.startSpan(
+        `process ${topic}`,
+        {
+          kind: SpanKind.CONSUMER,
+          attributes: {
+            'messaging.system': 'kafka',
+            'messaging.operation.type': 'process',
+            'messaging.destination.name': topic,
+            'messaging.destination.partition.id': String(partition),
+            'messaging.kafka.offset': Number(m.offset),
+            'messaging.consumer.group.name': this.opts.groupId,
+          },
+        },
+        contextFromTraceParent(typeof raw === 'string' || Buffer.isBuffer(raw) ? raw : null),
+      );
+    });
+    const links: Link[] = messageSpans.flatMap((sp) => (sp ? [{ context: sp.spanContext() }] : []));
+
     let result: Awaited<ReturnType<typeof applyBatch>> | undefined;
     const started = performance.now();
-    await this.withDbRetry(async (client) => {
-      result = await applyBatch(client, items);
+    const batchSpan = tracer.startSpan('projector.apply_batch', {
+      links,
+      attributes: { 'messaging.batch.message_count': messages.length, 'messaging.destination.partition.id': String(partition) },
     });
+    try {
+      await context.with(trace.setSpan(context.active(), batchSpan), () =>
+        this.withDbRetry(async (client) => {
+          result = await applyBatch(client, items);
+        }),
+      );
+    } catch (err) {
+      batchSpan.setStatus({ code: SpanStatusCode.ERROR, message: (err as Error).message });
+      for (const sp of messageSpans) sp?.end();
+      throw err;
+    } finally {
+      batchSpan.end();
+    }
     const { counts, outcomes } = result!;
+    // Each event's outcome on its own span (applied / duplicate / early).
+    // Rejects have no outcome (not parsed), so walk items and outcomes together.
+    let k = 0;
+    items.forEach((item, i) => {
+      const sp = messageSpans[i];
+      if ('event' in item) {
+        sp?.setAttribute('ledger.projector.outcome', outcomes[k++] ?? 'unknown');
+      } else {
+        sp?.setAttribute('ledger.projector.outcome', 'rejected');
+      }
+      sp?.end();
+    });
     this.observe(items, outcomes, (performance.now() - started) / 1000);
     this.stats.batches++;
     this.stats.applied += counts.applied;

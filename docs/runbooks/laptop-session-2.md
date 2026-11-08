@@ -1,16 +1,16 @@
 # Laptop session 2: Phase 5 observability
 
 **Machine:** HP dv6 (i7-2630QM, 4 cores, 8 GB), Ubuntu, Docker Compose.
-**Goal:** run PRs 5a (metrics) and 5b (Grafana) on your machine, then watch the system fail through its own signals instead of audit SQL.
-**Time:** Part 1 about 35 min, Part 2 about 10 min, Part 3 a minute.
+**Goal:** run PRs 5a (metrics), 5b (Grafana) and 5c (tracing) on your machine, then watch the system fail through its own signals instead of audit SQL.
+**Time:** Part 1 about 40 min, Part 2 about 10 min, Part 3 a minute.
 
 Every command runs from `~/Downloads/idempotent-ledger`. Each step shows the expected output. If what you see differs, stop and send it to Claude.
 
-This runbook grows by one part per PR (5c tracing and the rest come later).
+This runbook grows by one part per PR (5d k6 and the rest come later).
 
 ---
 
-## Part 1: Metrics, Prometheus and Grafana
+## Part 1: Metrics, Prometheus, Grafana and tracing
 
 ### 1.1 Get the merged code
 
@@ -21,7 +21,7 @@ git checkout main
 git pull
 git log --oneline -1
 ```
-**Expected:** `Merge pull request #… from BoulosChaaya/p5/grafana`. If it says `p5/metrics` instead, 5b isn't merged yet: stop and tell Claude.
+**Expected:** `Merge pull request #… from BoulosChaaya/p5/tracing`. If it names `p5/grafana` or `p5/metrics` instead, 5c isn't merged yet: stop and tell Claude.
 
 ### 1.2 Two new passwords
 
@@ -43,7 +43,7 @@ grep '^GRAFANA_ADMIN_PASSWORD=' .env | cut -d= -f2
 
 ### 1.3 Recreate the database (new role)
 
-Roles are created only when the data volume is first created (`db/init/00-roles.sh`), so a new role means a fresh volume. The same goes for Grafana's admin password: Grafana stores it on first start.
+Roles are created only when the data volume is first created (`db/init/00-roles.sh`), so a new role means a fresh volume. The same goes for Grafana's admin password: Grafana stores it on first start. (Migration 0006, the outbox's new `trace_parent` column, would apply to an old volume too; the new role is what forces the reset.)
 
 ### Terminal
 ```bash
@@ -60,10 +60,11 @@ curl -s http://127.0.0.1:3000/health
 ```bash
 docker compose run --rm test
 ```
-**Expected:** `Test Files  N passed (N)` with no `failed` (14 files). The new ones:
+**Expected:** `Test Files  N passed (N)` with no `failed` (15 files). The new ones:
 - `monitor.test.ts`: the monitor's role can't read payloads or write, and a Kafka child killed with SIGSEGV is replaced
 - `api-metrics.test.ts`
 - `observability-config.test.ts`: every panel and alert queries a metric that exists
+- `tracing.test.ts`: the outbox stores the transfer's trace context (and nothing when tracing is off); a caller can't force sampling
 
 ```bash
 ./scripts/e2e-pipeline.sh
@@ -111,19 +112,45 @@ ok: relays published events
 - **Status → Targets:** 8 targets, all `UP`.
 - **Alerts:** every rule `inactive` (green).
 
-### 1.7 Memory with everything running
+### 1.7 Follow one transfer through the system (tracing)
+
+### Terminal
+```bash
+./scripts/trace-check.sh
+```
+**Expected, ending with:**
+```
+ok: transfer accepted, trace id <32 hex characters>
+   ledger-api,ledger-projector,ledger-relay transfer=1 send=2 process=2 spans=… orphans=1
+ok: one trace spans api → relay → projector (2 sends, 2 processes)
+== readings
+   open: http://127.0.0.1:16686/trace/<trace id>
+TRACE CHECK PASSED
+```
+`orphans=1` is correct: the root span's parent is the script itself, which isn't a traced service.
+
+Open the printed link in the laptop's browser (Jaeger). You'll see one waterfall:
+- `POST /transfers` → `ledger.transfer` → about 13 `pg.query` spans (the whole transaction, one line per SQL statement)
+- two `send ledger.entries` spans (relays, one per entry)
+- two `process ledger.entries` spans (projector)
+
+**Send Claude:** a phone photo of that waterfall, and the gap you see between `ledger.transfer` ending and the first `send` starting. That gap is the outbox wait.
+
+The script leaves tracing on. Part 3's `down -v` turns it off again.
+
+### 1.8 Memory with everything running
 
 ### Terminal
 ```bash
 docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}'
 ```
-**Send Claude this table.** It's the memory budget with the monitor, Prometheus and Grafana added.
+**Send Claude this table.** It's the memory budget with the monitor, Prometheus, Grafana and Jaeger added.
 
 ---
 
 ## Part 2: Watch a relay die (F13) on the dashboard
 
-`OBSERVE=1` makes any chaos script start the monitor, Prometheus and Grafana with its fresh stack. At the end it lists every alert that fired while the load ran.
+`OBSERVE=1` makes any chaos script start the monitor, Prometheus, Grafana and Jaeger with its fresh stack, with 5% of transfers traced. At the end it lists every alert that fired while the load ran.
 
 ### Terminal
 ```bash
@@ -136,6 +163,7 @@ As soon as it prints `watch: Grafana http://127.0.0.1:3001 …`, open Grafana, l
 - **Oldest unsent row age** and **Outbox unsent rows:** a short bump at the kill, back to near 0 after the takeover.
 - **Scrape targets up:** the killed relay drops to 0, then back to 1.
 - **Correctness row:** must stay green the whole time. That's the point of the scenario.
+- **Jaeger** (http://127.0.0.1:16686), after the run: Service `ledger-api`, Find Traces. Sort by longest: the slowest sampled transfers are the ones whose events waited for the takeover, so open one and look for the gap before its `send` spans.
 
 **At the end** the script prints the audit as usual, then `== alerts that fired during the load (Prometheus)`.
 
@@ -152,7 +180,7 @@ As soon as it prints `watch: Grafana http://127.0.0.1:3001 …`, open Grafana, l
 ```bash
 docker compose --profile test --profile chaos down -v
 ```
-**Expected:** containers, network and volumes `Removed`, including `promdata` and `grafana`.
+**Expected:** containers, network and volumes `Removed`, including `promdata` and `grafana`. Jaeger keeps traces in memory only, so they go with its container.
 
 ---
 
@@ -167,6 +195,8 @@ docker compose --profile test --profile chaos down -v
 | `FAILED: projector group caught up on Kafka` | projector still catching up on the dv6 | rerun once; if it fails again, send Claude `docker compose logs projector --tail 50` |
 | `port is already allocated` on 9090 or 3001 | another Prometheus or Grafana (Project 1?) running | `docker ps`, stop that stack |
 | A dashboard panel says "No data" | that process isn't running yet, or no traffic in the window | widen the time range; check **Scrape targets up** |
+| `FAILED: one trace spans api → relay → projector` | relays or projector still restarting with tracing on | rerun `./scripts/trace-check.sh` once; if it fails again, send Claude the last `   ledger-…` line it printed |
+| `port is already allocated` on 16686 | another Jaeger running | `docker ps`, stop it |
 | `kafka_worker_exited` in the monitor's logs | the Kafka client's native crash (decision 0011), contained | nothing to do; tell Claude how often it shows |
 
 ## Upstream bug (reported)

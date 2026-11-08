@@ -35,18 +35,29 @@ wait_until() { # description, timeout seconds, command...
 fresh_stack() {
   log "fresh stack (docker compose down -v, then up)"
   docker compose --profile test --profile chaos down -v --remove-orphans >/dev/null 2>&1 || true
+  if [ "${OBSERVE:-0}" = 1 ]; then
+    # Tracing on for every service started from here (decision 0013), with
+    # Jaeger up first so no early spans are dropped. Sampled: 50 workers
+    # write hundreds of transfers a second, and tracing each one would load
+    # the laptop and change what the scenario measures.
+    export OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318
+    export TRACE_SAMPLE_RATIO=${TRACE_SAMPLE_RATIO:-0.05}
+    docker compose up -d jaeger
+  fi
   docker compose up -d --wait --wait-timeout 240 redpanda api
   [ "${OBSERVE:-0}" = 1 ] && start_observability
   return 0
 }
 
-# OBSERVE=1 ./scripts/chaos/F13-relay-dies.sh : the same scenario, watched.
+# OBSERVE=1 ./scripts/chaos/F13-relay-dies.sh : the same scenario, watched
+# (metrics, dashboard, and traces of a sample of transfers).
 # Off by default, so plain runs stay comparable with the Phase 4 evidence
 # (Prometheus, Grafana and the monitor add CPU and memory on the laptop).
 start_observability() {
   log "observability on: monitor, Prometheus, Grafana"
   docker compose up -d --wait --wait-timeout 180 monitor prometheus grafana
   echo "watch: Grafana http://127.0.0.1:3001 (dashboard: Ledger pipeline) · Prometheus http://127.0.0.1:9090"
+  echo "traces: Jaeger http://127.0.0.1:16686 (${TRACE_SAMPLE_RATIO} of transfers sampled)"
 }
 
 # Which alerts fired at any point while the load ran, read back from Prometheus

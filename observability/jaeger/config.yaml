@@ -1,0 +1,60 @@
+# Jaeger v2 (built on the OpenTelemetry Collector), all-in-one with in-memory
+# storage, trimmed from the upstream default (cmd/jaeger/config.yaml, v2.23.0):
+# OTLP over HTTP in, memory store, UI/API out. Nothing else listens.
+# https://www.jaegertracing.io/docs/latest/deployment/configuration/
+service:
+  extensions: [jaeger_storage, jaeger_query, healthcheckv2]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [jaeger_storage_exporter]
+  telemetry:
+    resource:
+      service.name: jaeger
+    metrics:
+      level: basic
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8888 # scraped by Prometheus (job "jaeger"): spans received, dropped
+    logs:
+      level: info
+
+extensions:
+  healthcheckv2:
+    use_v2: true
+    http:
+      endpoint: 0.0.0.0:13133
+
+  jaeger_query:
+    storage:
+      traces: memstore
+    http:
+      endpoint: 0.0.0.0:16686 # UI and API; Compose publishes it on 127.0.0.1 only
+
+  jaeger_storage:
+    backends:
+      memstore:
+        memory:
+          # Laptop bound: oldest traces are evicted past this. The upstream
+          # default is 100,000, which under chaos load could take GBs of RAM.
+          max_traces: 20000
+
+receivers:
+  otlp:
+    protocols:
+      # HTTP only (no gRPC): one port, and the Node exporter's default.
+      # 0.0.0.0, not the collector's localhost default, so the other
+      # containers can reach it; it is NOT published to the host.
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch:
+
+exporters:
+  jaeger_storage_exporter:
+    trace_storage: memstore

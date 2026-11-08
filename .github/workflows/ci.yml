@@ -68,6 +68,9 @@ jobs:
       - name: Metrics and dashboard end to end (targets up, invariants through Prometheus, Grafana provisioned)
         run: ./scripts/metrics-check.sh
 
+      - name: Tracing end to end (one transfer's trace through api, relay and projector in Jaeger)
+        run: ./scripts/trace-check.sh
+
       # Proves the chaos harness itself works on Docker before it's used on the
       # laptop. Short runs, CI numbers: the real evidence comes from the laptop.
       - name: Chaos harness smoke (F13 relay dies, observed; F09 Redpanda down 20 s)

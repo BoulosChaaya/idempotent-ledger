@@ -6,10 +6,11 @@ import { HttpErrorFilter } from './http-error.filter.js';
 import { LedgerController } from './ledger/ledger.controller.js';
 import { LedgerService } from './ledger/ledger.service.js';
 import { MetricsModule } from './metrics/api-metrics.js';
+import { TracingShutdown } from './telemetry/tracing-shutdown.js';
 
 @Module({
   imports: [DbModule, MetricsModule],
   controllers: [HealthController, LedgerController],
-  providers: [LedgerService, { provide: APP_FILTER, useClass: HttpErrorFilter }],
+  providers: [LedgerService, TracingShutdown, { provide: APP_FILTER, useClass: HttpErrorFilter }],
 })
 export class AppModule {}
