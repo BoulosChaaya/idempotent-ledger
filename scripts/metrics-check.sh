@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end check of the metrics pipeline (CI, and the laptop):
-#   monitor + Prometheus up → every scrape target healthy
+#   monitor + Prometheus + Grafana up → every scrape target healthy
+#   → Grafana has its data source and the provisioned dashboard
 #   → the system's state read back THROUGH Prometheus matches what the
 #     database says after ./scripts/e2e-pipeline.sh: nothing unsent,
 #     12 partitions with one owner each, ledger sums to 0, projector caught up.
@@ -28,8 +29,8 @@ prom() {
 is() { [ "$(prom "$1")" = "$2" ]; }      # query, expected value
 at_least() { local v; v=$(prom "$1"); [ -n "$v" ] && node -e "process.exit(Number('$v') >= $2 ? 0 : 1)"; }
 
-echo "== start monitor and prometheus"
-docker compose up -d --wait --wait-timeout 120 monitor prometheus
+echo "== start monitor, prometheus and grafana"
+docker compose up -d --wait --wait-timeout 180 monitor prometheus grafana
 
 targets_up() { # every configured target scraped successfully
   local out
@@ -41,6 +42,22 @@ targets_up() { # every configured target scraped successfully
   [ "$out" = "8 none" ]
 }
 wait_until "8 scrape targets up (api, 3 relays, projector, monitor, redpanda, prometheus)" 60 targets_up
+
+echo "== grafana"
+GRAFANA=http://127.0.0.1:3001
+# The admin password lives only in .env (git-ignored). It goes to curl through
+# a netrc on a file descriptor, never on the command line, where `ps` and CI
+# logs could show it.
+GF_PW=$(grep -E '^GRAFANA_ADMIN_PASSWORD=' .env | cut -d= -f2-)
+gf() { curl -sS --fail --netrc-file <(printf 'machine 127.0.0.1 login admin password %s\n' "$GF_PW") "$GRAFANA$1"; }
+grafana_healthy()      { curl -sS --fail "$GRAFANA/api/health" >/dev/null; }
+grafana_needs_login()  { [ "$(curl -s -o /dev/null -w '%{http_code}' "$GRAFANA/api/search")" = 401 ]; }
+datasource_ok()        { gf /api/datasources/uid/prometheus/health | grep -q '"status":"OK"'; }
+dashboard_provisioned() { gf '/api/search?query=Ledger%20pipeline' | grep -q '"uid":"ledger-pipeline"'; }
+wait_until "grafana healthy"                         60 grafana_healthy
+wait_until "grafana refuses requests without login"  10 grafana_needs_login
+wait_until "data source reaches Prometheus"          30 datasource_ok
+wait_until "dashboard 'Ledger pipeline' provisioned" 60 dashboard_provisioned
 
 echo "== light traffic while Prometheus watches"
 # The e2e transfers happened before Prometheus started, so rate() over its

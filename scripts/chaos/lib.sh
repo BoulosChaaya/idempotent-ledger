@@ -36,6 +36,33 @@ fresh_stack() {
   log "fresh stack (docker compose down -v, then up)"
   docker compose --profile test --profile chaos down -v --remove-orphans >/dev/null 2>&1 || true
   docker compose up -d --wait --wait-timeout 240 redpanda api
+  [ "${OBSERVE:-0}" = 1 ] && start_observability
+  return 0
+}
+
+# OBSERVE=1 ./scripts/chaos/F13-relay-dies.sh : the same scenario, watched.
+# Off by default, so plain runs stay comparable with the Phase 4 evidence
+# (Prometheus, Grafana and the monitor add CPU and memory on the laptop).
+start_observability() {
+  log "observability on: monitor, Prometheus, Grafana"
+  docker compose up -d --wait --wait-timeout 180 monitor prometheus grafana
+  echo "watch: Grafana http://127.0.0.1:3001 (dashboard: Ledger pipeline) · Prometheus http://127.0.0.1:9090"
+}
+
+# Which alerts fired at any point while the load ran, read back from Prometheus
+# (the ALERTS series it keeps for every pending/firing rule). Evidence for
+# "the dashboards would have told you", saved next to the audit.
+observed_alerts() {
+  [ "${OBSERVE:-0}" = 1 ] || return 0
+  # From the load's start, not the stack's: relays and projector start a few
+  # seconds after Prometheus, and their brief "down" before that isn't the
+  # scenario's fault.
+  local window=$(( $(date +%s) - ${LOAD_T0:-$(date +%s)} + 5 ))
+  log "alerts that fired during the load (Prometheus)"
+  curl -sS --get --data-urlencode "query=max by (alertname) (max_over_time(ALERTS{alertstate=\"firing\"}[${window}s]))" \
+    http://127.0.0.1:9090/api/v1/query 2>/dev/null |
+    node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const r=JSON.parse(s).data.result.map(x=>x.metric.alertname).sort();console.log(r.length?r.join("\n"):"none")}catch{console.log("(Prometheus not reachable)")}})' |
+    tee "$OUT/alerts-fired.txt"
 }
 
 # Run the next step N seconds after the load started (fault timing).
@@ -104,7 +131,8 @@ wait_load() {
 }
 
 save_logs() {
-  docker compose logs --no-color --timestamps relay-1 relay-2 relay-3 projector api > "$OUT/services.log" 2>&1 || true
+  docker compose logs --no-color --timestamps relay-1 relay-2 relay-3 projector api \
+    $([ "${OBSERVE:-0}" = 1 ] && echo monitor) > "$OUT/services.log" 2>&1 || true
 }
 
 # Runs every audit and prints a verdict. Exit code 0 only if all pass.
@@ -117,6 +145,7 @@ audit() {
   set +e
   ./scripts/chaos/audit.sh "$RUN_ID" "$OUT" | tee "$OUT/audit.txt"
   local rc=${PIPESTATUS[0]}
+  observed_alerts
   set -e
   if [[ "${LOAD_RC:-0}" != 0 ]]; then echo "LOAD CLIENT CHECKS FAILED (see $OUT/load.log)"; rc=1; fi
   echo

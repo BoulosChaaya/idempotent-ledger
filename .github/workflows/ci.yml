@@ -32,6 +32,7 @@ jobs:
             echo "LEDGER_RELAY_PASSWORD=$(openssl rand -hex 24)"
             echo "LEDGER_PROJECTOR_PASSWORD=$(openssl rand -hex 24)"
             echo "LEDGER_MONITOR_PASSWORD=$(openssl rand -hex 24)"
+            echo "GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 24)"
             echo "DB_POOL_MAX=10"
           } > .env
 
@@ -64,17 +65,17 @@ jobs:
       - name: Pipeline end to end (3 relays + projector, HTTP transfers, A5/A7)
         run: ./scripts/e2e-pipeline.sh
 
-      - name: Metrics end to end (every target up, invariants and lag through Prometheus)
+      - name: Metrics and dashboard end to end (targets up, invariants through Prometheus, Grafana provisioned)
         run: ./scripts/metrics-check.sh
 
       # Proves the chaos harness itself works on Docker before it's used on the
       # laptop. Short runs, CI numbers: the real evidence comes from the laptop.
-      - name: Chaos harness smoke (F13 relay dies, F09 Redpanda down 20 s)
+      - name: Chaos harness smoke (F13 relay dies, observed; F09 Redpanda down 20 s)
         env:
           DURATION_S: "50"
           WORKERS: "20"
         run: |
-          ./scripts/chaos/F13-relay-dies.sh
+          OBSERVE=1 ./scripts/chaos/F13-relay-dies.sh
           ./scripts/chaos/F09-redpanda-restart.sh
 
       - name: Upload chaos evidence

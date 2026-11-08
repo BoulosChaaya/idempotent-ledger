@@ -24,7 +24,7 @@ All numbers are laptop numbers (HP dv6, i7-2630QM, 8 GB) from synthetic load.
 | PR | Branch | What | Laptop check |
 |---|---|---|---|
 | 5a | `p5/metrics` | Prometheus metrics in every process, the monitor exporter, Prometheus with alert rules | `./scripts/metrics-check.sh` |
-| 5b | `p5/grafana` | Grafana, provisioned as code: one dashboard for the pipeline | dashboard during one chaos scenario |
+| 5b | `p5/grafana` | Grafana, provisioned as code: one dashboard for the pipeline; `OBSERVE=1` for chaos runs | `OBSERVE=1` F13, watched on the dashboard |
 | 5c | `p5/tracing` | OpenTelemetry traces: API → outbox row → relay → Redpanda → projector, one trace per transfer | follow one transfer in Jaeger |
 | 5d | `p5/k6` | k6 load test, p50/p95/p99 recorded | k6 run, numbers into `docs/perf/` |
 | 5e | `p5/dashboard` | Thin Next.js dashboard: balances, recent transfers, outbox lag, consumer lag | open it during load |
@@ -114,6 +114,23 @@ Correctness alerts fire on one sample (`for` omitted): one bad sample is already
 - **No Postgres internals yet** (buffer hit rate, WAL, vacuum). `postgres_exporter` adds them if a scenario needs them.
 - **No auth on Prometheus's UI.** It's reachable from the laptop only. Exposed anywhere else, it would need a reverse proxy with auth and TLS.
 
+## 8. Grafana: one dashboard, defined in git (PR 5b, decision 0012)
+
+**http://127.0.0.1:3001**, user `admin`, password `GRAFANA_ADMIN_PASSWORD` from `.env`. One dashboard, **Ledger pipeline**, read top to bottom in the order you'd debug:
+
+| Row | Panels | Answers |
+|---|---|---|
+| Correctness | ledger sum, max owners per partition, new balance mismatches, partitions owned, relays live, firing alerts | "Is anything wrong right now?" Green/red at a glance. |
+| Pipeline | outbox unsent per partition, oldest unsent age, partitions per relay, write → projected p50/p95/p99, projection lag, Kafka lag | "Where is the event stuck?" |
+| API | transfers by outcome, POST /transfers p50/p95/p99, DB pool, 5xx by route | "What are clients seeing?" |
+| Relays and projector | published per relay; publish failures, fenced batches, session resets; projector results; batch time | "Which component is struggling?" |
+| Processes | scrape targets up, event-loop lag, memory, monitor sources | "Is a process dead or starved?" |
+
+- **Provisioned, not clicked together.** The data source (`observability/grafana/provisioning`) and the dashboard JSON (`observability/grafana/dashboards`) are mounted read-only and reviewed in PRs. The UI can't save over them, so the dashboard on the laptop is always the one in git.
+- **Tested.** `test/observability-config.test.ts` extracts every metric name from every panel and alert rule and fails if the code doesn't export it. Prometheus doesn't error on an unknown metric name: a renamed metric would otherwise turn a panel into "no data" and silently switch off an alert.
+- **Locked down for a laptop:** no sign-up, no anonymous access, port bound to 127.0.0.1, and no calls home (usage stats, update checks, news feed, avatars all off). `metrics-check.sh` checks that an unauthenticated request gets 401, and passes the password to curl through a file descriptor rather than the command line.
+- **Watching chaos runs:** `OBSERVE=1 ./scripts/chaos/<scenario>.sh` starts the monitor, Prometheus and Grafana with the fresh stack. After the audit, the script lists every alert that fired while the load ran (`alerts-fired.txt`). Plain runs stay unobserved, so their numbers remain comparable with the Phase 4 evidence.
+
 ## References
 
 - Prometheus naming and labels: https://prometheus.io/docs/practices/naming/
@@ -122,3 +139,5 @@ Correctness alerts fire on one sample (`for` omitted): one bad sample is already
 - RED method (Tom Wilkie): https://grafana.com/blog/2018/08/02/the-red-method-how-to-instrument-your-services/
 - USE method (Brendan Gregg): https://www.brendangregg.com/usemethod.html
 - Google SRE book, "Monitoring Distributed Systems": https://sre.google/sre-book/monitoring-distributed-systems/
+- Grafana provisioning: https://grafana.com/docs/grafana/latest/administration/provisioning/
+- Grafana dashboard best practices: https://grafana.com/docs/grafana/latest/dashboards/build-dashboards/best-practices/

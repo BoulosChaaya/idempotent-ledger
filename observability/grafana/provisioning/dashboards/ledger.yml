@@ -1,0 +1,16 @@
+# Loads every dashboard JSON in /var/lib/grafana/dashboards (mounted read-only
+# from observability/grafana/dashboards). Dashboards live in git, reviewed in
+# PRs like code; edits made in the UI can't be saved over them.
+# https://grafana.com/docs/grafana/latest/administration/provisioning/#dashboards
+apiVersion: 1
+
+providers:
+  - name: ledger
+    folder: Ledger
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 30 # picks up a changed JSON without a restart
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false
