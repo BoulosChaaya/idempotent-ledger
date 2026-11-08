@@ -10,16 +10,13 @@ service:
       processors: [batch]
       exporters: [jaeger_storage_exporter]
   telemetry:
-    resource:
-      service.name: jaeger
+    # Jaeger doesn't trace or meter itself here. Without "traces: none" it
+    # tries to export its own spans to localhost:4317 and logs a warning a
+    # second; its own metrics aren't scraped in this stack.
+    traces:
+      level: none
     metrics:
-      level: basic
-      readers:
-        - pull:
-            exporter:
-              prometheus:
-                host: 0.0.0.0
-                port: 8888 # scraped by Prometheus (job "jaeger"): spans received, dropped
+      level: none
     logs:
       level: info
 

@@ -26,7 +26,9 @@ wait_until() { # description, timeout seconds, command...
 
 echo "== jaeger, then the services with tracing on"
 docker compose up -d jaeger
-jaeger_up() { curl -sS --fail "$JAEGER/api/services" >/dev/null 2>&1; }
+# Jaeger v2's public query API is /api/v3 (OTLP JSON). The older internal
+# /api/services route no longer exists in 2.23.
+jaeger_up() { curl -sS --fail "$JAEGER/api/v3/services" >/dev/null 2>&1; }
 wait_until "jaeger answering" 60 jaeger_up
 export OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318 TRACE_SAMPLE_RATIO=1
 docker compose up -d --wait --wait-timeout 120 --no-deps api
@@ -56,16 +58,22 @@ echo "ok: transfer accepted, trace id $TRACE_ID"
 # Summarise the trace: which services, how many spans of each kind, and
 # whether every span's parent is in the trace (one tree, nothing orphaned).
 summary() {
-  curl -sS --fail "$JAEGER/api/traces/$TRACE_ID" 2>/dev/null | node -e '
+  # /api/v3/traces/<id> answers {"result": OTLP TracesData}; 404 until the
+  # spans arrive (the exporters batch for up to 5 s).
+  { curl -sS --fail "$JAEGER/api/v3/traces/$TRACE_ID" 2>/dev/null || echo '{}'; } | node -e '
     let s=""; process.stdin.on("data",d=>s+=d).on("end",()=>{
-      const t = JSON.parse(s).data?.[0]; if (!t) { console.log("none"); return; }
-      const svc = Object.fromEntries(Object.entries(t.processes).map(([k,v])=>[k,v.serviceName]));
-      const ids = new Set(t.spans.map(x=>x.spanID));
-      const count = (name) => t.spans.filter(x=>x.operationName===name).length;
-      const orphans = t.spans.filter(x=>x.references.some(r=>r.refType==="CHILD_OF" && !ids.has(r.spanID))).length;
-      const services = [...new Set(t.spans.map(x=>svc[x.processID]))].sort().join(",");
+      const rs = JSON.parse(s).result?.resourceSpans ?? [];
+      const spans = rs.flatMap(r => {
+        const svc = r.resource?.attributes?.find(a => a.key === "service.name")?.value?.stringValue;
+        return (r.scopeSpans ?? []).flatMap(ss => (ss.spans ?? []).map(sp => ({ ...sp, svc })));
+      });
+      if (!spans.length) { console.log("none yet"); return; }
+      const ids = new Set(spans.map(x => x.spanId));
+      const count = (name) => spans.filter(x => x.name === name).length;
+      const orphans = spans.filter(x => x.parentSpanId && !ids.has(x.parentSpanId)).length;
+      const services = [...new Set(spans.map(x => x.svc))].sort().join(",");
       console.log([services, "transfer="+count("ledger.transfer"), "send="+count("send ledger.entries"),
-        "process="+count("process ledger.entries"), "spans="+t.spans.length, "orphans="+orphans].join(" "));
+        "process="+count("process ledger.entries"), "spans="+spans.length, "orphans="+orphans].join(" "));
     })'
 }
 trace_complete() {
