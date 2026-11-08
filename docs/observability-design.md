@@ -25,7 +25,7 @@ All numbers are laptop numbers (HP dv6, i7-2630QM, 8 GB) from synthetic load.
 |---|---|---|---|
 | 5a | `p5/metrics` | Prometheus metrics in every process, the monitor exporter, Prometheus with alert rules | `./scripts/metrics-check.sh` |
 | 5b | `p5/grafana` | Grafana, provisioned as code: one dashboard for the pipeline; `OBSERVE=1` for chaos runs | `OBSERVE=1` F13, watched on the dashboard |
-| 5c | `p5/tracing` | OpenTelemetry traces: API → outbox row → relay → Redpanda → projector, one trace per transfer | follow one transfer in Jaeger |
+| 5c | `p5/tracing` | OpenTelemetry traces: API → outbox row → relay → Redpanda → projector, one trace per transfer; Jaeger | `./scripts/trace-check.sh`, then one transfer followed in Jaeger |
 | 5d | `p5/k6` | k6 load test, p50/p95/p99 recorded | k6 run, numbers into `docs/perf/` |
 | 5e | `p5/dashboard` | Thin Next.js dashboard: balances, recent transfers, outbox lag, consumer lag | open it during load |
 | 5f | `p5/game-day` | Game day: a script breaks something at random; find it from dashboards and logs only; incident report | the game day itself |
@@ -131,6 +131,35 @@ Correctness alerts fire on one sample (`for` omitted): one bad sample is already
 - **Locked down for a laptop:** no sign-up, no anonymous access, port bound to 127.0.0.1, and no calls home (usage stats, update checks, news feed, avatars all off). `metrics-check.sh` checks that an unauthenticated request gets 401, and passes the password to curl through a file descriptor rather than the command line.
 - **Watching chaos runs:** `OBSERVE=1 ./scripts/chaos/<scenario>.sh` starts the monitor, Prometheus and Grafana with the fresh stack. After the audit, the script lists every alert that fired while the load ran (`alerts-fired.txt`). Plain runs stay unobserved, so their numbers remain comparable with the Phase 4 evidence.
 
+## 9. Tracing: one trace per transfer, across two hand-offs no library sees (PR 5c, decision 0013)
+
+Metrics say *that* the pipeline is slow; a trace says *where*, for one specific transfer. Jaeger UI: **http://127.0.0.1:16686**.
+
+```mermaid
+flowchart LR
+  client["client<br/>(optional traceparent)"] --> http["api: POST /transfers<br/>(HTTP instrumentation)"]
+  http --> tx["api: ledger.transfer<br/>+ every SQL query (pg instrumentation)"]
+  tx -- "outbox.trace_parent<br/>(Postgres row)" --> send["relay: send ledger.entries<br/>PRODUCER, one per entry"]
+  send -- "Kafka header traceparent" --> proc["projector: process ledger.entries<br/>CONSUMER, one per entry"]
+  proc -. "link" .- batch["projector: projector.apply_batch<br/>+ its SQL (own trace)"]
+```
+
+- **The two hops no instrumentation covers are done by hand** (`src/telemetry/propagation.ts`):
+  - The transfer stores its span's W3C `traceparent` in the outbox row, in the same transaction.
+  - The relay starts a PRODUCER span as that context's child, and sends its own context as the Kafka message's `traceparent` header.
+  - The projector starts a CONSUMER span from the header.
+  - Result: one trace per transfer, API to projection, with nothing orphaned (`scripts/trace-check.sh` checks exactly that).
+- **The batch is linked, not parented.** The projector applies up to 200 messages in one transaction, which has 200 parents. OpenTelemetry records fan-in with **links**: `projector.apply_batch` is its own trace, linked to every message's span, and its SQL nests under it.
+- **Off by default, zero cost off.** With `OTEL_EXPORTER_OTLP_ENDPOINT` unset, no SDK starts, the API calls are no-ops, and the outbox column stays NULL (`test/tracing.test.ts` checks both states). `OBSERVE=1` chaos runs and `trace-check.sh` turn it on.
+- **Sampled per trace, consistently.** The decision is a function of the trace id (`TraceIdRatioBased`), so the API, relay and projector all keep or all drop the same transfer. OBSERVE runs sample 5% (`TRACE_SAMPLE_RATIO`), so tracing doesn't change what a chaos scenario measures.
+- **Security:**
+  - **The caller's sampling flag is ignored.** A client sending `sampled` can't force every request to be traced, which would be a cheap way to flood the backend.
+  - **No baggage propagation:** caller-supplied baggage would otherwise be stored in the outbox and forwarded to every downstream service.
+  - **No values in spans:** bind values are off in the pg instrumentation, and spans carry no amounts, account ids or idempotency keys.
+  - **Checked at the database:** the outbox column has a CHECK constraint for the exact traceparent format.
+- **Laptop-bounded:** Jaeger keeps traces in memory, capped at 20,000 (the upstream default is 100,000). The SDK's export queue is bounded and drops when full, so a dead Jaeger can never block a transfer.
+- **What it doesn't do:** no tail-based sampling (keep the slow or failed traces, drop the rest), which needs a collector tier between services and Jaeger. Production would add one; here services export straight to Jaeger.
+
 ## References
 
 - Prometheus naming and labels: https://prometheus.io/docs/practices/naming/
@@ -140,4 +169,7 @@ Correctness alerts fire on one sample (`for` omitted): one bad sample is already
 - USE method (Brendan Gregg): https://www.brendangregg.com/usemethod.html
 - Google SRE book, "Monitoring Distributed Systems": https://sre.google/sre-book/monitoring-distributed-systems/
 - Grafana provisioning: https://grafana.com/docs/grafana/latest/administration/provisioning/
+- W3C Trace Context: https://www.w3.org/TR/trace-context/
+- OpenTelemetry messaging spans (producer/consumer, links for batches): https://opentelemetry.io/docs/specs/semconv/messaging/messaging-spans/
+- OpenTelemetry sampling: https://opentelemetry.io/docs/concepts/sampling/
 - Grafana dashboard best practices: https://grafana.com/docs/grafana/latest/dashboards/build-dashboards/best-practices/

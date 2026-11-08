@@ -2,6 +2,8 @@
 // A plain Node process, not Nest: it serves no HTTP API, so a DI container would
 // add startup time and memory without adding anything.
 
+// First: starts tracing (when configured) before pg and the Kafka client load.
+import { shutdownTracing } from '../telemetry/tracing.js';
 import type { Server } from 'node:http';
 import { hostname } from 'node:os';
 import { Gauge } from '@prometheus-io/client';
@@ -68,6 +70,7 @@ async function main(): Promise<void> {
     relay
       .stop()
       .then(() => closeServer(metricsServer))
+      .then(() => shutdownTracing())
       .then(
         () => process.exit(0),
         () => process.exit(1),

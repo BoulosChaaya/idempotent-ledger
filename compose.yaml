@@ -12,6 +12,12 @@ name: idempotent-ledger
 x-app-db-url: &app_db_url postgres://ledger_app:${LEDGER_APP_PASSWORD:?set in .env}@postgres:5432/ledger?sslmode=disable
 x-relay-db-url: &relay_db_url postgres://ledger_relay:${LEDGER_RELAY_PASSWORD:?set in .env}@postgres:5432/ledger?sslmode=disable
 x-projector-db-url: &projector_db_url postgres://ledger_projector:${LEDGER_PROJECTOR_PASSWORD:?set in .env}@postgres:5432/ledger?sslmode=disable
+# Tracing (decision 0013): off unless OTEL_EXPORTER_OTLP_ENDPOINT is set in the
+# environment or .env (OBSERVE=1 chaos runs and scripts/trace-check.sh set it
+# to http://jaeger:4318). Empty = no SDK at all in any process.
+x-otel-env: &otel_env
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+  OTEL_TRACES_SAMPLER_ARG: ${TRACE_SAMPLE_RATIO:-1}
 x-monitor-db-url: &monitor_db_url postgres://ledger_monitor:${LEDGER_MONITOR_PASSWORD:?set in .env}@postgres:5432/ledger?sslmode=disable
 
 services:
@@ -94,6 +100,8 @@ services:
       PORT: "3000"
       # Chaos flag, empty = off (src/chaos/flags.ts). Set only by scripts/chaos/F01.
       CHAOS_LOCK_ORDER: ${CHAOS_LOCK_ORDER:-}
+      <<: *otel_env
+      OTEL_SERVICE_NAME: ledger-api
     ports:
       - "127.0.0.1:3000:3000"
     depends_on:
@@ -121,6 +129,9 @@ services:
       # recreating ONE relay: CHAOS_X=1 docker compose up -d --force-recreate relay-2
       CHAOS_CRASH_AFTER_PUBLISH: ${CHAOS_CRASH_AFTER_PUBLISH:-0}
       CHAOS_NO_LISTEN: ${CHAOS_NO_LISTEN:-}
+      <<: *otel_env
+      OTEL_SERVICE_NAME: ledger-relay
+      OTEL_RESOURCE_ATTRIBUTES: service.instance.id=relay-1
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -132,11 +143,13 @@ services:
     environment:
       <<: *relay_env
       RELAY_ID: relay-2
+      OTEL_RESOURCE_ATTRIBUTES: service.instance.id=relay-2
   relay-3:
     <<: *relay
     environment:
       <<: *relay_env
       RELAY_ID: relay-3
+      OTEL_RESOURCE_ATTRIBUTES: service.instance.id=relay-3
 
   # The consumer (outbox-design.md §5): builds per-account balances from events
   # only. Its DB role can't read ledger tables.
@@ -149,6 +162,8 @@ services:
       DATABASE_URL: *projector_db_url
       KAFKA_BROKERS: redpanda:9092
       KAFKA_GROUP_ID: projector
+      <<: *otel_env
+      OTEL_SERVICE_NAME: ledger-projector
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -236,6 +251,18 @@ services:
       interval: 5s
       timeout: 3s
       retries: 30
+    restart: "no"
+
+  # Traces (decision 0013). UI http://127.0.0.1:16686. Receives OTLP over HTTP
+  # on 4318 from the other containers only (not published). In-memory, capped
+  # at 20,000 traces (observability/jaeger/config.yaml); a restart empties it.
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    command: ["--config", "/etc/jaeger/config.yaml"]
+    volumes:
+      - ./observability/jaeger/config.yaml:/etc/jaeger/config.yaml:ro
+    ports:
+      - "127.0.0.1:16686:16686"
     restart: "no"
 
   # Chaos load generator (src/chaos/load.ts), only with --profile chaos.

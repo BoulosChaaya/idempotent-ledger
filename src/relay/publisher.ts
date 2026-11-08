@@ -1,4 +1,9 @@
 import { KafkaJS } from '@confluentinc/kafka-javascript';
+import { type Span, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
+import { contextFromTraceParent, currentTraceParent } from '../telemetry/propagation.js';
+
+// No-op unless tracing is on (src/telemetry/tracing.ts).
+const tracer = trace.getTracer('idempotent-ledger');
 
 // One outbox row as the relay reads it.
 export interface OutboxRow {
@@ -6,6 +11,7 @@ export interface OutboxRow {
   partition: number;
   aggregate_id: string; // account id: the Kafka message key
   payload: string; // the event JSON, published as-is
+  trace_parent: string | null; // the writing transaction's trace context (decision 0013)
 }
 
 // The relay depends on this interface, not on Kafka, so its ownership and
@@ -66,12 +72,47 @@ export class KafkaPublisher implements Publisher {
 
   async publish(rows: OutboxRow[]): Promise<void> {
     if (rows.length === 0) return;
+    // One PRODUCER span per message, a child of the transfer that wrote the
+    // row, and that span's context goes out in the message's "traceparent"
+    // header. So a transfer's trace runs API → relay → projector even though
+    // the hand-offs are a Postgres row and a Kafka message, which no
+    // instrumentation sees. (OpenTelemetry messaging conventions:
+    // https://opentelemetry.io/docs/specs/semconv/messaging/messaging-spans/)
+    const spans: Span[] = [];
+    const messages = rows.map((r) => {
+      if (r.trace_parent === null) return { key: r.aggregate_id, value: r.payload };
+      const span = tracer.startSpan(
+        `send ${this.opts.topic}`,
+        {
+          kind: SpanKind.PRODUCER,
+          attributes: {
+            'messaging.system': 'kafka',
+            'messaging.operation.type': 'send',
+            'messaging.destination.name': this.opts.topic,
+            'messaging.client.id': this.opts.clientId,
+            'ledger.outbox.id': r.id,
+            'ledger.outbox.partition': r.partition,
+          },
+        },
+        contextFromTraceParent(r.trace_parent),
+      );
+      spans.push(span);
+      const tp = currentTraceParent(trace.setSpan(contextFromTraceParent(r.trace_parent), span));
+      return { key: r.aggregate_id, value: r.payload, ...(tp ? { headers: { traceparent: tp } } : {}) };
+    });
     // Key = account id: every event of one account lands in the same Kafka
     // partition (murmur2, Java-compatible default), in the order sent.
-    await this.producer.send({
-      topic: this.opts.topic,
-      messages: rows.map((r) => ({ key: r.aggregate_id, value: r.payload })),
-    });
+    try {
+      await this.producer.send({ topic: this.opts.topic, messages });
+    } catch (err) {
+      for (const span of spans) {
+        span.recordException(err as Error);
+        span.setStatus({ code: SpanStatusCode.ERROR, message: (err as Error).message });
+      }
+      throw err;
+    } finally {
+      for (const span of spans) span.end();
+    }
   }
 
   disconnect(): Promise<void> {

@@ -1,5 +1,7 @@
 // Projector process entry point: `node dist/projector/main.js` (compose service "projector").
 
+// First: starts tracing (when configured) before pg and the Kafka client load.
+import { shutdownTracing } from '../telemetry/tracing.js';
 import type { Server } from 'node:http';
 import { Histogram, type Registry } from '@prometheus-io/client';
 import { closeServer, metricsPort, mirrorCounter, mirrorLabeledCounter, newRegistry, serveMetrics } from '../metrics/metrics.js';
@@ -74,6 +76,7 @@ async function main(): Promise<void> {
     projector
       .stop()
       .then(() => closeServer(metricsServer))
+      .then(() => shutdownTracing())
       .then(
         () => process.exit(0),
         () => process.exit(1),
