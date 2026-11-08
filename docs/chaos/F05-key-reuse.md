@@ -15,20 +15,21 @@ Status of the second call? Final balance?
 
 ## Actual
 
-_Date:_ · _Run ID:_
-
-_Audit output:_
+`F05keyreuse-20261108-043343`, dv6, Nov 8, 2026.
 
 ```
-(paste audit.txt)
+first: HTTP 201
+second (amount changed): {"error":"idempotency_key_reused","message":"this Idempotency-Key was already used with a different request"} HTTP 422
+account balance: 100, transfers with that key: 1
+F05 PASSED
 ```
 
-_Load summary:_
+## Notes
 
-```
-(paste the load summary)
-```
+- Same key, amount changed from 100 to 999: **422 `idempotency_key_reused`**. The original transfer stands (balance 100, exactly one transfer for the key).
+- The comparison is a SHA-256 fingerprint of the operation plus the fields in sorted order (decision 0005), so a reordered JSON body is still the same request, while any changed value is a different one.
+- Returning the stored 201 instead would hide a client bug; applying the new amount would break the key's promise. 422 says plainly that the client reused a key for a different payment.
 
-## Notes (anything unexpected, and what it taught)
+## Fix PR
 
-## Fix PR (if the audit failed)
+None needed.
