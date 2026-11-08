@@ -54,9 +54,9 @@ fresh_stack() {
 # Off by default, so plain runs stay comparable with the Phase 4 evidence
 # (Prometheus, Grafana and the monitor add CPU and memory on the laptop).
 start_observability() {
-  log "observability on: monitor, Prometheus, Grafana"
-  docker compose up -d --wait --wait-timeout 180 monitor prometheus grafana
-  echo "watch: Grafana http://127.0.0.1:3001 (dashboard: Ledger pipeline) · Prometheus http://127.0.0.1:9090"
+  log "observability on: monitor, Prometheus, Grafana, operator page, Jaeger"
+  docker compose up -d --wait --wait-timeout 180 monitor prometheus grafana dashboard
+  echo "watch: operator page http://127.0.0.1:3002 · Grafana http://127.0.0.1:3001 (dashboard: Ledger pipeline) · Prometheus http://127.0.0.1:9090"
   echo "traces: Jaeger http://127.0.0.1:16686 (${TRACE_SAMPLE_RATIO} of transfers sampled)"
 }
 

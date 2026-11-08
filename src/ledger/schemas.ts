@@ -36,3 +36,11 @@ export const idempotencyKeyHeader = z
   .min(1)
   .max(255)
   .regex(/^[\x21-\x7E]+$/, 'must be visible ASCII with no spaces');
+
+// List endpoints (Phase 5e, read-only): ?limit=1..100, default 20. Bounded so
+// a caller can't ask for the whole table in one response.
+export const listQuery = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+  })
+  .strict();

@@ -1,12 +1,12 @@
 # Laptop session 2: Phase 5 observability
 
 **Machine:** HP dv6 (i7-2630QM, 4 cores, 8 GB), Ubuntu, Docker Compose.
-**Goal:** run PRs 5a (metrics), 5b (Grafana) and 5c (tracing) on your machine, then watch the system fail through its own signals instead of audit SQL.
+**Goal:** run PRs 5a (metrics), 5b (Grafana), 5c (tracing) and 5e (operator page) on your machine, then watch the system fail through its own signals instead of audit SQL.
 **Time:** Part 1 about 40 min, Part 2 about 10 min, Part 3 a minute.
 
 Every command runs from `~/Downloads/idempotent-ledger`. Each step shows the expected output. If what you see differs, stop and send it to Claude.
 
-This runbook grows by one part per PR (5d k6 and the rest come later).
+This runbook grows by one part per PR (5d k6 and 5f game day come later).
 
 ---
 
@@ -21,7 +21,7 @@ git checkout main
 git pull
 git log --oneline -1
 ```
-**Expected:** `Merge pull request #… from BoulosChaaya/p5/tracing`. If it names `p5/grafana` or `p5/metrics` instead, 5c isn't merged yet: stop and tell Claude.
+**Expected:** `Merge pull request #… from BoulosChaaya/p5/dashboard`. If it names an earlier `p5/…` branch, the latest PR isn't merged yet: stop and tell Claude.
 
 ### 1.2 Two new passwords
 
@@ -60,11 +60,12 @@ curl -s http://127.0.0.1:3000/health
 ```bash
 docker compose run --rm test
 ```
-**Expected:** `Test Files  N passed (N)` with no `failed` (15 files). The new ones:
+**Expected:** `Test Files  N passed (N)` with no `failed` (16 files). The new ones:
 - `monitor.test.ts`: the monitor's role can't read payloads or write, and a Kafka child killed with SIGSEGV is replaced
 - `api-metrics.test.ts`
 - `observability-config.test.ts`: every panel and alert queries a metric that exists
 - `tracing.test.ts`: the outbox stores the transfer's trace context (and nothing when tracing is off); a caller can't force sampling
+- `list-endpoints.test.ts`: the dashboard's two read-only lists, newest first, bounded
 
 ```bash
 ./scripts/e2e-pipeline.sh
@@ -112,7 +113,22 @@ ok: relays published events
 - **Status → Targets:** 8 targets, all `UP`.
 - **Alerts:** every rule `inactive` (green).
 
-### 1.7 Follow one transfer through the system (tracing)
+### 1.7 The operator page
+
+### Terminal
+```bash
+./scripts/dashboard-check.sh
+```
+**Expected:** every line `ok:`, ending with `DASHBOARD CHECK PASSED`. The build in 1.3 now includes the dashboard image (`next build`), likely its slowest part on the dv6; tell Claude roughly how long 1.3's build took.
+
+Open **http://127.0.0.1:3002**. One page, refreshing every 5 s:
+- **Money:** ledger sum `0.00`, firing alerts `0`.
+- **Pipeline:** outbox unsent and Kafka lag near 0, partitions owned `12 / 12`.
+- **Balances:** each account's ledger balance beside the projection's, most saying `in sync`. Accounts from the tests may say `not projected yet` (their events went to a fake publisher).
+
+**Send Claude:** a phone photo of the page.
+
+### 1.8 Follow one transfer through the system (tracing)
 
 ### Terminal
 ```bash
@@ -138,19 +154,19 @@ Open the printed link in the laptop's browser (Jaeger). You'll see one waterfall
 
 The script leaves tracing on. Part 3's `down -v` turns it off again.
 
-### 1.8 Memory with everything running
+### 1.9 Memory with everything running
 
 ### Terminal
 ```bash
 docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}'
 ```
-**Send Claude this table.** It's the memory budget with the monitor, Prometheus, Grafana and Jaeger added.
+**Send Claude this table.** It's the memory budget with the monitor, Prometheus, Grafana, Jaeger and the operator page added.
 
 ---
 
 ## Part 2: Watch a relay die (F13) on the dashboard
 
-`OBSERVE=1` makes any chaos script start the monitor, Prometheus, Grafana and Jaeger with its fresh stack, with 5% of transfers traced. At the end it lists every alert that fired while the load ran.
+`OBSERVE=1` makes any chaos script start the monitor, Prometheus, Grafana, the operator page and Jaeger with its fresh stack, with 5% of transfers traced. At the end it lists every alert that fired while the load ran.
 
 ### Terminal
 ```bash
@@ -163,6 +179,7 @@ As soon as it prints `watch: Grafana http://127.0.0.1:3001 …`, open Grafana, l
 - **Oldest unsent row age** and **Outbox unsent rows:** a short bump at the kill, back to near 0 after the takeover.
 - **Scrape targets up:** the killed relay drops to 0, then back to 1.
 - **Correctness row:** must stay green the whole time. That's the point of the scenario.
+- **Operator page** (http://127.0.0.1:3002, no login): "Partitions owned" drops below 12 at the kill and returns; "Oldest unsent" bumps; balances show `N behind` briefly, then `in sync`. "Ledger sum" stays `0.00` throughout.
 - **Jaeger** (http://127.0.0.1:16686), after the run: Service `ledger-api`, Find Traces. Sort by longest: the slowest sampled transfers are the ones whose events waited for the takeover, so open one and look for the gap before its `send` spans.
 
 **At the end** the script prints the audit as usual, then `== alerts that fired during the load (Prometheus)`.
@@ -197,6 +214,8 @@ docker compose --profile test --profile chaos down -v
 | A dashboard panel says "No data" | that process isn't running yet, or no traffic in the window | widen the time range; check **Scrape targets up** |
 | `FAILED: one trace spans api → relay → projector` | relays or projector still restarting with tracing on | rerun `./scripts/trace-check.sh` once; if it fails again, send Claude the last `   ledger-…` line it printed |
 | `port is already allocated` on 16686 | another Jaeger running | `docker ps`, stop it |
+| `port is already allocated` on 3002 | another app on that port | `docker ps`, stop it |
+| Operator page shows `unavailable` on the pipeline stats | Prometheus or the monitor not up | `docker compose up -d --wait monitor prometheus`, then reload |
 | `kafka_worker_exited` in the monitor's logs | the Kafka client's native crash (decision 0011), contained | nothing to do; tell Claude how often it shows |
 
 ## Upstream bug (reported)

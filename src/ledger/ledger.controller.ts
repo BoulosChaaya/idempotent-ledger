@@ -1,9 +1,9 @@
-import { Body, Controller, Get, Headers, HttpCode, Inject, Param, Post, Res } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, Inject, Param, Post, Query, Res } from '@nestjs/common';
 import type { FastifyReply } from 'fastify';
 import type { z } from 'zod';
 import { LedgerError } from './errors.js';
-import { type Account, LedgerService } from './ledger.service.js';
-import { accountIdParam, createAccountBody, createTransferBody, idempotencyKeyHeader } from './schemas.js';
+import { type Account, type AccountView, LedgerService, type Transfer } from './ledger.service.js';
+import { accountIdParam, createAccountBody, createTransferBody, idempotencyKeyHeader, listQuery } from './schemas.js';
 
 // Parse with zod, or throw a 400 that lists every problem at once.
 function parse<T>(schema: z.ZodType<T>, value: unknown, where: string): T {
@@ -30,6 +30,18 @@ export class LedgerController {
   createAccount(@Body() body: unknown): Promise<Account> {
     const { kind } = parse(createAccountBody, body, 'body');
     return this.ledger.createAccount(kind);
+  }
+
+  // Read-only lists for the operator dashboard (Phase 5e). Same trust level
+  // as GET /accounts/:id: an internal API, published on 127.0.0.1 only.
+  @Get('accounts')
+  listAccounts(@Query() query: unknown): Promise<AccountView[]> {
+    return this.ledger.listAccounts(parse(listQuery, query, 'query').limit);
+  }
+
+  @Get('transfers')
+  listTransfers(@Query() query: unknown): Promise<Transfer[]> {
+    return this.ledger.listTransfers(parse(listQuery, query, 'query').limit);
   }
 
   @Get('accounts/:id')

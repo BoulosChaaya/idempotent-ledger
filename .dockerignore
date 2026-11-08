@@ -8,3 +8,5 @@ coverage
 !.env.example
 docs
 *.log
+# The dashboard has its own image and build context (dashboard/Dockerfile).
+dashboard
