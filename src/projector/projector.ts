@@ -26,6 +26,16 @@ export interface ProjectorOptions {
   topic: string;
   groupId: string;
   log?: (event: string, fields?: Record<string, unknown>) => void;
+  observer?: ProjectorObserver;
+}
+
+// Metrics seam (observability-design.md §3): main.ts plugs Prometheus in,
+// tests and the core logic don't need to know it exists.
+export interface ProjectorObserver {
+  // One DB transaction committed for a batch: wall time including retries.
+  batchCommitted(seconds: number, size: number): void;
+  // An event was applied: how long after the ledger transaction that wrote it.
+  eventApplied(lagSeconds: number): void;
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -121,10 +131,12 @@ export class Projector {
     });
 
     let result: Awaited<ReturnType<typeof applyBatch>> | undefined;
+    const started = performance.now();
     await this.withDbRetry(async (client) => {
       result = await applyBatch(client, items);
     });
-    const { counts } = result!;
+    const { counts, outcomes } = result!;
+    this.observe(items, outcomes, (performance.now() - started) / 1000);
     this.stats.batches++;
     this.stats.applied += counts.applied;
     this.stats.duplicate += counts.duplicate;
@@ -143,6 +155,22 @@ export class Projector {
     } catch (err) {
       this.log('offset_commit_failed', { partition, offset: last.offset, error: (err as Error).message });
     }
+  }
+
+  private observe(items: BatchItem[], outcomes: string[], seconds: number): void {
+    const observer = this.opts.observer;
+    if (!observer) return;
+    observer.batchCommitted(seconds, items.length);
+    // outcomes line up with the parsed events, in order (apply.ts).
+    const events = items.flatMap((i) => ('event' in i ? [i.event] : []));
+    const now = Date.now();
+    events.forEach((e, i) => {
+      if (outcomes[i] !== 'applied') return;
+      const written = Date.parse(e.created_at);
+      // Same host clock for writer and projector here; across machines this
+      // would also include clock skew.
+      if (Number.isFinite(written)) observer.eventApplied(Math.max(0, (now - written) / 1000));
+    });
   }
 
   // Postgres down or restarting: keep retrying THIS message with backoff. The

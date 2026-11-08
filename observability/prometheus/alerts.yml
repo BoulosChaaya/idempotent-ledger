@@ -1,0 +1,81 @@
+# Alert rules (observability-design.md §5). There is no Alertmanager on the
+# laptop, so nothing pages anyone: firing alerts show on Prometheus's Alerts
+# page and, later, on the Grafana dashboard. Each rule maps to a design
+# invariant or a chaos failure mode, and says which.
+# Reference: https://prometheus.io/docs/prometheus/latest/configuration/alerting_rules/
+
+groups:
+  - name: ledger-correctness
+    rules:
+      # I1. Money was created or destroyed. Never "for": one sample is a bug.
+      - alert: LedgerSumNotZero
+        expr: ledger_balance_sum_cents != 0
+        labels: { severity: critical }
+        annotations:
+          summary: "Sum of all balances is {{ $value }} cents, must be 0 (invariant I1)"
+
+      # A8. Two relays holding the same partition would publish out of order.
+      - alert: PartitionOwnedTwice
+        expr: ledger_partition_max_owners > 1
+        labels: { severity: critical }
+        annotations:
+          summary: "A partition has {{ $value }} lock holders (audit A8)"
+
+      # The projector saw an event whose balance_after disagreed with its own.
+      # increase(), not "> 0": the counter is a durable total, and the
+      # integration tests record one on purpose; only NEW mismatches matter.
+      - alert: ProjectionBalanceMismatch
+        expr: increase(ledger_projector_counter{name="balance_mismatch"}[5m]) > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "Projector recorded new balance mismatches in the last 5 minutes"
+
+  - name: ledger-pipeline
+    rules:
+      # F07, F13, F16: partitions without an owner aren't being published.
+      - alert: PartitionsUnowned
+        expr: ledger_partitions_owned < 12
+        for: 30s
+        labels: { severity: warning }
+        annotations:
+          summary: "Only {{ $value }} of 12 outbox partitions have a live relay"
+
+      # Outbox growing old: relays down, Redpanda down (F09), or relays stuck.
+      - alert: OutboxStalled
+        expr: max(ledger_outbox_oldest_unsent_age_seconds) > 30
+        for: 30s
+        labels: { severity: warning }
+        annotations:
+          summary: "Oldest unpublished outbox row is {{ $value | humanizeDuration }} old"
+
+      # Projector down or falling behind (F11, the F13 throughput gap).
+      - alert: ProjectionLagging
+        expr: ledger_projection_lag_entries > 1000
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} ledger entries not yet projected"
+
+      # The API is shedding load with 503s (F12 pool exhausted, Postgres down).
+      - alert: TransfersRetryable
+        expr: sum(rate(ledger_transfer_requests_total{outcome="retryable"}[1m])) > 1
+        for: 30s
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value | humanize }} transfers/s answered 503 retryable"
+
+  - name: targets
+    rules:
+      - alert: TargetDown
+        expr: up == 0
+        for: 15s
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.job }} target {{ $labels.instance }} is down"
+
+      - alert: MonitorSourceDown
+        expr: monitor_source_up == 0
+        for: 15s
+        labels: { severity: warning }
+        annotations:
+          summary: "Monitor can't read {{ $labels.source }}"

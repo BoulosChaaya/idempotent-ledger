@@ -3,13 +3,16 @@
 #   docker compose run --rm test                  # integration tests (run BEFORE relays:
 #                                                 #  the relay tests need the partitions free)
 #   docker compose up -d relay-1 relay-2 relay-3 projector  # outbox → Redpanda → projection
-# Only the API is published, and only on 127.0.0.1 (design.md §9).
+#   docker compose up -d --wait monitor prometheus           # metrics (observability-design.md)
+# Only the API and Prometheus's UI are published, and only on 127.0.0.1
+# (design.md §9). Every service's metrics port (9464) stays on the internal network.
 
 name: idempotent-ledger
 
 x-app-db-url: &app_db_url postgres://ledger_app:${LEDGER_APP_PASSWORD:?set in .env}@postgres:5432/ledger?sslmode=disable
 x-relay-db-url: &relay_db_url postgres://ledger_relay:${LEDGER_RELAY_PASSWORD:?set in .env}@postgres:5432/ledger?sslmode=disable
 x-projector-db-url: &projector_db_url postgres://ledger_projector:${LEDGER_PROJECTOR_PASSWORD:?set in .env}@postgres:5432/ledger?sslmode=disable
+x-monitor-db-url: &monitor_db_url postgres://ledger_monitor:${LEDGER_MONITOR_PASSWORD:?set in .env}@postgres:5432/ledger?sslmode=disable
 
 services:
   postgres:
@@ -21,6 +24,7 @@ services:
       LEDGER_APP_PASSWORD: ${LEDGER_APP_PASSWORD:?set in .env}
       LEDGER_RELAY_PASSWORD: ${LEDGER_RELAY_PASSWORD:?set in .env}
       LEDGER_PROJECTOR_PASSWORD: ${LEDGER_PROJECTOR_PASSWORD:?set in .env}
+      LEDGER_MONITOR_PASSWORD: ${LEDGER_MONITOR_PASSWORD:?set in .env}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./db/init:/docker-entrypoint-initdb.d:ro
@@ -152,6 +156,54 @@ services:
         condition: service_completed_successfully
     restart: "no"
 
+  # Metrics exporter for system-level signals (src/monitor, decision 0011):
+  # outbox backlog, partition ownership, projection and Kafka lag, invariants.
+  # Read-only DB role with column-level grants.
+  monitor:
+    build:
+      context: .
+      target: runtime
+    command: ["node", "dist/monitor/main.js"]
+    environment:
+      DATABASE_URL: *monitor_db_url
+      KAFKA_BROKERS: redpanda:9092
+      KAFKA_GROUP_ID: projector
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      topics:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9464/metrics').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: "no"
+
+  # Scrapes every service every 5 s and evaluates the alert rules.
+  # UI on http://127.0.0.1:9090 (host only). No --web.enable-lifecycle and no
+  # --web.enable-admin-api: both add HTTP endpoints that can stop Prometheus
+  # or delete its data.
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      # Laptop disk: a week of 5 s samples for this stack is small, but bounded.
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=1GB
+    volumes:
+      - ./observability/prometheus:/etc/prometheus:ro
+      - promdata:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: "no"
+
   # Chaos load generator (src/chaos/load.ts), only with --profile chaos.
   # Scripts pass its settings with -e; see scripts/chaos/lib.sh start_load.
   load:
@@ -177,6 +229,7 @@ services:
       DATABASE_URL: *app_db_url
       RELAY_DATABASE_URL: *relay_db_url
       PROJECTOR_DATABASE_URL: *projector_db_url
+      MONITOR_DATABASE_URL: *monitor_db_url
       KAFKA_BROKERS: redpanda:9092
     depends_on:
       migrate:
@@ -187,3 +240,4 @@ services:
 volumes:
   pgdata:
   redpanda:
+  promdata:

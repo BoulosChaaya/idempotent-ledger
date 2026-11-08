@@ -6,6 +6,7 @@ export interface Config {
   dbPoolMax: number;
   dbPoolAcquireTimeoutMs: number;
   port: number;
+  metricsPort: number;
 }
 
 function required(name: string): string {
@@ -33,5 +34,7 @@ export function loadConfig(): Config {
     // Max wait for a free pooled connection before answering 503 (design F12).
     dbPoolAcquireTimeoutMs: positiveInt('DB_POOL_ACQUIRE_TIMEOUT_MS', 2_000),
     port: positiveInt('PORT', 3000),
+    // Prometheus scrape port, internal to the Compose network only.
+    metricsPort: positiveInt('METRICS_PORT', 9464),
   };
 }

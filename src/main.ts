@@ -4,6 +4,7 @@ import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fa
 import { AppModule } from './app.module.js';
 import { announceChaos } from './chaos/flags.js';
 import { loadConfig } from './config.js';
+import { ApiMetrics } from './metrics/api-metrics.js';
 
 async function bootstrap(): Promise<void> {
   const config = loadConfig();
@@ -13,10 +14,13 @@ async function bootstrap(): Promise<void> {
     // bodyLimit: transfers are tiny JSON; reject anything large early.
     new FastifyAdapter({ bodyLimit: 16 * 1024 }),
   );
-  // Runs onApplicationShutdown hooks (closes the pg pool) on SIGTERM/SIGINT.
+  // Runs onApplicationShutdown hooks (closes the pg pool and the metrics
+  // server) on SIGTERM/SIGINT.
   app.enableShutdownHooks();
   // 0.0.0.0 inside the container; Compose publishes it only on 127.0.0.1.
   await app.listen(config.port, '0.0.0.0');
+  // Metrics on a second port that Compose does NOT publish (observability-design.md §3).
+  await app.get(ApiMetrics).serve(config.metricsPort);
 }
 
 void bootstrap();
