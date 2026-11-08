@@ -70,6 +70,9 @@ docker compose run --rm test
 **Expected, in order:**
 ```
 ok: 8 scrape targets up (api, 3 relays, projector, monitor, redpanda, prometheus)
+== light traffic while Prometheus watches
+ok: 30 transfers sent
+== system state through Prometheus
 ok: monitor reads postgres and kafka
 ok: ledger sums to 0 (I1)
 ok: outbox fully published
@@ -77,7 +80,7 @@ ok: 3 relays live
 ok: 12 partitions owned
 ok: no partition owned twice (A8)
 ok: projector group caught up on Kafka
-ok: API counted the e2e transfers
+ok: API counted the e2e and check transfers
 ok: projector recorded end-to-end lag
 ok: relays published events
 == readings

@@ -8,9 +8,9 @@
 -- Backlog per partition and its age.
 GRANT SELECT (id, partition, created_at, sent_at) ON outbox TO ledger_monitor;
 -- Invariant I1 (sum of balances = 0) and the projection lag (entries written
--- vs entries projected). One row per account, not one per entry.
-GRANT SELECT (balance, entry_seq) ON accounts TO ledger_monitor;
-GRANT SELECT (last_seq) ON projected_accounts TO ledger_monitor;
+-- vs entries projected, joined per account). One row per account, not one per entry.
+GRANT SELECT (id, balance, entry_seq) ON accounts TO ledger_monitor;
+GRANT SELECT (account_id, last_seq) ON projected_accounts TO ledger_monitor;
 -- Durable projector totals (applied, duplicate, early, rejected, balance_mismatch).
 GRANT SELECT ON projector_counters TO ledger_monitor;
 

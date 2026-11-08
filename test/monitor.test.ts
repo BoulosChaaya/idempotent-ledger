@@ -66,6 +66,14 @@ describe('monitor DB snapshot', () => {
     expect(total(after)).toBeGreaterThanOrEqual(total(before) + 4);
     expect(Math.max(...after.backlog.map((b) => b.oldestAgeSeconds))).toBeGreaterThanOrEqual(0);
     expect(after.ledgerSum).toBe(0n);
+    // No projector runs during tests either: the 4 new entries are unprojected.
+    // Counted per account, so fixture rows elsewhere can't cancel them out.
+    expect(after.projectionLagEntries).toBeGreaterThanOrEqual(before.projectionLagEntries + 4n);
+  });
+
+  it('never reports negative projection lag, even with projection rows the ledger lacks', async () => {
+    const s = await readDb(monitor);
+    expect(s.projectionLagEntries).toBeGreaterThanOrEqual(0n);
   });
 });
 

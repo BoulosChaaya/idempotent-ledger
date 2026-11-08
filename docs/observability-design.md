@@ -74,7 +74,7 @@ Every label value comes from a small fixed set: route templates, status codes, 1
 
 - **Outbox backlog and age per partition.** When every relay is down (F07), relays report nothing. Backlog has to be read from the database by something else.
 - **Partition ownership** from `pg_locks`, the same query the chaos audits use for A8, now continuous.
-- **Projection lag** = entries written (`SUM(accounts.entry_seq)`) minus entries projected (`SUM(projected_accounts.last_seq)`). It reads one row per account, not the entry history.
+- **Projection lag**, per account then summed: `entry_seq − last_seq` for each ledger account (never below 0), joined to the projection. Plain totals (`SUM(entry_seq) − SUM(last_seq)`) would let one account's lag cancel against another row's excess and hide real lag behind a zero; the first CI run showed exactly that, a reading of −137 caused by test fixtures. It reads one row per account, not the entry history.
 - **Kafka consumer lag** per partition: log end offset minus the `projector` group's committed offset, via the Kafka admin API.
 - **Invariants as numbers:** sum of all balances (I1), and the projector's durable counters.
 

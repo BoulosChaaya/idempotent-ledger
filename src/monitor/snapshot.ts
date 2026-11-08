@@ -59,13 +59,20 @@ export async function readDb(db: pg.ClientBase | pg.Pool): Promise<DbSnapshot> {
     [MEMBER_LOCK_NS, PARTITION_LOCK_NS],
   );
 
-  // Invariants as numbers a dashboard can show and an alert can watch.
-  // Both read one small table each (one row per account), not the entry history.
-  const totals = await db.query<{ ledger_sum: string; lag_entries: string }>(
-    `SELECT
-       (SELECT COALESCE(SUM(balance), 0) FROM accounts)::text AS ledger_sum,
-       ((SELECT COALESCE(SUM(entry_seq), 0) FROM accounts)
-        - (SELECT COALESCE(SUM(last_seq), 0) FROM projected_accounts))::text AS lag_entries`,
+  // I1 as a number a dashboard can show and an alert can watch.
+  const sum = await db.query<{ ledger_sum: string }>(
+    `SELECT COALESCE(SUM(balance), 0)::text AS ledger_sum FROM accounts`,
+  );
+
+  // Projection lag, PER ACCOUNT then summed: how many of each account's
+  // entries the projection hasn't applied yet. Not SUM(entry_seq) minus
+  // SUM(last_seq): with plain totals, one account behind and another row
+  // the ledger doesn't know (test fixtures do this) cancel out, and real lag
+  // hides behind a zero. GREATEST(…, 0) keeps one odd row from going negative.
+  // Reads one row per account, not the entry history.
+  const lag = await db.query<{ lag_entries: string }>(
+    `SELECT COALESCE(SUM(GREATEST(a.entry_seq - COALESCE(p.last_seq, 0), 0)), 0)::text AS lag_entries
+     FROM accounts a LEFT JOIN projected_accounts p ON p.account_id = a.id`,
   );
 
   const counters = await db.query<{ name: string; value: string }>(
@@ -73,7 +80,6 @@ export async function readDb(db: pg.ClientBase | pg.Pool): Promise<DbSnapshot> {
   );
 
   const l = locks.rows[0]!;
-  const t = totals.rows[0]!;
   return {
     backlog: backlog.rows.map((r) => ({
       partition: r.partition,
@@ -83,8 +89,8 @@ export async function readDb(db: pg.ClientBase | pg.Pool): Promise<DbSnapshot> {
     relaysLive: l.live,
     partitionsOwned: l.owned,
     maxOwnersPerPartition: l.max_owners,
-    ledgerSum: BigInt(t.ledger_sum),
-    projectionLagEntries: BigInt(t.lag_entries),
+    ledgerSum: BigInt(sum.rows[0]!.ledger_sum),
+    projectionLagEntries: BigInt(lag.rows[0]!.lag_entries),
     projectorCounters: Object.fromEntries(counters.rows.map((r) => [r.name, BigInt(r.value)])),
   };
 }
