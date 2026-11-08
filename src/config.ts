@@ -4,6 +4,7 @@
 export interface Config {
   databaseUrl: string;
   dbPoolMax: number;
+  dbPoolAcquireTimeoutMs: number;
   port: number;
 }
 
@@ -29,6 +30,8 @@ export function loadConfig(): Config {
   return {
     databaseUrl: required('DATABASE_URL'),
     dbPoolMax: positiveInt('DB_POOL_MAX', 10),
+    // Max wait for a free pooled connection before answering 503 (design F12).
+    dbPoolAcquireTimeoutMs: positiveInt('DB_POOL_ACQUIRE_TIMEOUT_MS', 2_000),
     port: positiveInt('PORT', 3000),
   };
 }

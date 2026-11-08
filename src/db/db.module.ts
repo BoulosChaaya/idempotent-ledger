@@ -18,7 +18,7 @@ export const PG_POOL = Symbol('PG_POOL');
           // a request waits at most connectionTimeoutMillis, then fails fast
           // instead of hanging (it becomes a 503 once transfers exist).
           max: config.dbPoolMax,
-          connectionTimeoutMillis: 2_000,
+          connectionTimeoutMillis: config.dbPoolAcquireTimeoutMs,
           idleTimeoutMillis: 30_000,
           // Kill any single statement that runs away (e.g. waiting on a lock).
           statement_timeout: 5_000,
