@@ -12,16 +12,35 @@ check() { # id, description, expected, actual
   else printf '  FAIL  %-4s %s: expected %s, got %s\n' "$1" "$2" "$3" "$4"; fails=$((fails+1)); fi
 }
 
-# Let the pipeline finish delivering before judging it: outbox empty and the
-# projection caught up with the ledger, or 120 s, whichever comes first.
-echo "  waiting for outbox to drain and projection to catch up (max ${AUDIT_WAIT_S:-120}s)..."
-for _ in $(seq 1 "${AUDIT_WAIT_S:-120}"); do
-  pending=$(psql_q "SELECT (SELECT COUNT(*) FROM outbox WHERE sent_at IS NULL)
-                         + (SELECT COUNT(*) FROM accounts a LEFT JOIN projected_accounts p ON p.account_id = a.id
-                            WHERE p.account_id IS NULL OR p.last_seq <> a.entry_seq)")
-  [ "$pending" = 0 ] && break
-  sleep 1
+# Let the pipeline finish delivering before judging it. Keep waiting while
+# it's making progress (fewer events pending than a check ago); give up only
+# after 60 s with no progress, or AUDIT_WAIT_S (default 600 s) in total.
+# A slow consumer is lag and is reported as a number; only a STUCK pipeline
+# reaches the checks below with work still pending.
+# Pending = outbox rows not yet sent + per ledger account, entries the
+# projection hasn't applied yet (entry_seq - last_seq). Exact, never negative.
+pending_now() {
+  psql_q "SELECT (SELECT COUNT(*) FROM outbox WHERE sent_at IS NULL)
+               + (SELECT COALESCE(SUM(GREATEST(a.entry_seq - COALESCE(p.last_seq, 0), 0)), 0)
+                  FROM accounts a LEFT JOIN projected_accounts p ON p.account_id = a.id)"
+}
+echo "  waiting for outbox to drain and projection to catch up..."
+t0=$(date +%s); last_change=$t0; prev=$(pending_now)
+while [ "$prev" != 0 ]; do
+  now=$(date +%s)
+  if (( now - t0 >= ${AUDIT_WAIT_S:-600} )); then echo "  gave up after $((now - t0))s: $prev events still pending"; break; fi
+  if (( now - last_change >= 60 )); then echo "  no progress for 60s: $prev events still pending (stuck, not slow)"; break; fi
+  sleep 2
+  cur=$(pending_now)
+  if (( cur < prev )); then last_change=$(date +%s); fi
+  prev=$cur
 done
+if [ "$prev" = 0 ]; then
+  echo "  caught up $(( $(date +%s) - t0 ))s after the load ended (consumer lag drain time)"
+else
+  echo "  NOT caught up: $prev events pending; the A5/A7 failures below are real"
+fi
+echo
 
 expected_201=$(node -e 'try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(r.final["201"]??0)}catch{console.log("no-report")}' "$OUT/report.json")
 accounts=$(node -e 'try{const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(r.config.ACCOUNTS)}catch{console.log("no-report")}' "$OUT/report.json")
