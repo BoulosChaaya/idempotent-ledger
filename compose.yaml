@@ -86,6 +86,7 @@ services:
     environment:
       DATABASE_URL: *app_db_url
       DB_POOL_MAX: ${DB_POOL_MAX:-10}
+      DB_POOL_ACQUIRE_TIMEOUT_MS: ${DB_POOL_ACQUIRE_TIMEOUT_MS:-2000}
       PORT: "3000"
       # Chaos flag, empty = off (src/chaos/flags.ts). Set only by scripts/chaos/F01.
       CHAOS_LOCK_ORDER: ${CHAOS_LOCK_ORDER:-}
