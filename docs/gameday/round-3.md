@@ -35,7 +35,7 @@ In the order it happens:
 | 0–10 s | Grafana → Pipeline → **Projection lag** | Climbs about 40 entries a second (20 transfers/s × 2 entries each). On the operator page, balances change from `in sync` to `N behind`. |
 | 5–10 s | Operator page **Kafka lag**, and Grafana → **Projector Kafka lag** | `no data`. The monitor can't reach Kafka, so it drops the series rather than show a stale number that looks healthy. Grafana → Processes → **Monitor sources** shows `kafka` at 0. |
 | 10–15 s | Grafana → Relays and projector → **Relay trouble** | `publish failures` appear for each relay. A send gives up after the producer's 10 s timeout, then the relay waits (up to 5 s) and tries the same rows again. |
-| 15–25 s | Alerts tab | **TargetDown** for `redpanda:9644` and **MonitorSourceDown** for `kafka` turn **Firing**. |
+| 15–30 s | Alerts tab | **TargetDown** for `redpanda:9644` and **MonitorSourceDown** for `kafka` turn **Firing** (18–21 s and 21–29 s in two CI runs). |
 | ~60–70 s | Alerts tab | **OutboxStalled**: Pending once the oldest row passes 30 s, then Firing 30 s later. |
 | ~95–100 s | Alerts tab | **ProjectionLagging**: Pending once the lag passes 1,000 entries (about 25 s in), then Firing after a minute above it. |
 | throughout | Operator page **Write → projected p95** | `idle`: nothing is being projected, so there's nothing to measure. |
@@ -58,7 +58,16 @@ docker compose logs --since 3m relay-1 | grep '"event":"publish_failed"' | tail 
 ```bash
 docker compose logs --since 3m projector | tail -5
 ```
-**Expected:** the projector is still running, but its log is flooded. Instead of one JSON line per event like the relays, you'll see blocks spread over several lines, each starting with `{`. These come from the Kafka client library's built-in logger, reporting that it can't reach the broker. In CI it printed about 9,800 lines in 2 minutes. The projector itself is fine: it reconnects by itself when the broker is back, and doesn't need restarting.
+**Expected:** the projector is still running, but its log is flooded. Instead of one JSON line per event like the relays, you'll see blocks spread over several lines, each starting with `{`. These come from the Kafka client library's built-in logger, reporting that it can't reach the broker. The first ones look like this:
+```
+{
+  message: '[thrd:redpanda:9092/0]: redpanda:9092/0: Disconnected: connection closed by peer: receive 0 after POLLIN (after 324523ms in state UP)',
+  fac: 'FAIL',
+  timestamp: 1794261030116,
+  name: 'projector#consumer-1'
+}
+```
+Then come reconnect failures, over and over. In two CI runs it printed about 9,800 and 9,900 lines in 2 minutes. The projector itself is fine: it reconnects by itself when the broker is back, and doesn't need restarting.
 
 **This flood is a finding.** Write it down in step 7. Logs that scream during an outage bury the one line that matters, and multi-line blocks break any tool that reads one event per line. Fixing it comes after the game, as its own PR.
 

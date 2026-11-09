@@ -35,7 +35,7 @@ In the order it happens. The first 15 seconds are the point of this round: watch
 | 16–18 s | Grafana → Pipeline → **Partitions owned per relay** | relay-1 and relay-3 step from 4 to 6. The four climbing lines in **Outbox unsent** fall back to near 0, and **Oldest unsent row age** drops back to about 0. |
 | 20–30 s | Alerts tab, operator page | **TargetDown** turns **Firing**. **Firing alerts** shows `1`. It stays firing: the process is still frozen. |
 
-**What you won't see:** OutboxStalled. The oldest row peaks at about 16 s, under that alert's 30 s line. PartitionsUnowned doesn't fire either: the partitions had an owner the whole time, even if that owner was frozen.
+**What you won't see:** OutboxStalled. The oldest row peaks at 12–16 s (12.5 and 15.8 in two CI runs), under that alert's 30 s line. PartitionsUnowned doesn't fire either: the partitions had an owner the whole time, even if that owner was frozen.
 
 ## 4. Dig
 
@@ -84,7 +84,7 @@ docker compose unpause relay-2
   - `"event":"session_lost","error":"terminating connection due to idle-session timeout","owned":[…]`. It finds out only now, and the error is the same timeout Postgres logged.
   - `session_open`: a new connection.
   - `ownership` with `"live":3,"target":4`.
-- For about 3 seconds while it rejoins, **Partitions owned** can read `8`. relay-1 and relay-3 give back 2 each as soon as they see 3 members, a moment before relay-2 takes them. Then it's 12 again, with three lines at 4 in **Partitions owned per relay**. That's too short for PartitionsUnowned, which needs 30 s.
+- For 2–3 seconds while it rejoins, **Partitions owned** can read below 12 (`8` and `10` in two CI runs). relay-1 and relay-3 give back 2 each as soon as they see 3 members, a moment before relay-2 takes them. Then it's 12 again, with three lines at 4 in **Partitions owned per relay**. That's too short for PartitionsUnowned, which needs 30 s.
 - **TargetDown** goes back to Inactive within a few seconds.
 
 **Rarely**, the freeze landed between a relay sending a batch to Kafka and marking it sent in the outbox. Then the new owner sends those rows again. The projector recognises them by sequence number and counts them as `duplicate` in **Projector events by result**, rather than applying them twice. If you see a `duplicate` blip, that's the at-least-once delivery being caught, not a bug.
