@@ -40,6 +40,17 @@ export function samplerFor(ratio: number): ParentBasedSampler {
   });
 }
 
+// Requests that are never traced: probes, scrapes, and the read-only lists
+// the operator page polls every 5 s (2 traces per refresh, all night, which
+// buried the transfers in Jaeger's search on the first laptop run). Reads of
+// one account (GET /accounts/:id) and every write stay traced.
+// Exported for test/tracing.test.ts.
+export function ignoreIncomingRequest(req: { method?: string | undefined; url?: string | undefined }): boolean {
+  const path = (req.url ?? '').split('?')[0];
+  if (path === '/health' || path === '/metrics') return true;
+  return req.method === 'GET' && (path === '/accounts' || path === '/transfers');
+}
+
 export function tracingEnabled(): boolean {
   return sdk !== undefined;
 }
@@ -64,8 +75,7 @@ function start(): void {
     logRecordProcessors: [],
     instrumentations: [
       new HttpInstrumentation({
-        // Probes and scrapes every few seconds would bury the transfers.
-        ignoreIncomingRequestHook: (req) => req.url === '/health' || req.url === '/metrics',
+        ignoreIncomingRequestHook: ignoreIncomingRequest,
         // The only outgoing HTTP is the exporter's own; never trace it.
         disableOutgoingRequestInstrumentation: true,
       }),

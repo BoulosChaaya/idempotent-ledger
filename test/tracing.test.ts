@@ -12,7 +12,7 @@ import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from '@open
 import type pg from 'pg';
 import { LedgerService } from '../src/ledger/ledger.service.js';
 import { contextFromTraceParent, currentTraceParent } from '../src/telemetry/propagation.js';
-import { samplerFor } from '../src/telemetry/tracing.js';
+import { ignoreIncomingRequest, samplerFor } from '../src/telemetry/tracing.js';
 import { fundedCustomer, newKey, testPool, transferOk } from './helpers.js';
 
 const TRACEPARENT = /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/;
@@ -122,5 +122,17 @@ describe('sampling', () => {
     expect(decide(below, true)).toBe(SamplingDecision.RECORD_AND_SAMPLED);
     expect(decide(below, false)).toBe(SamplingDecision.RECORD_AND_SAMPLED);
     expect(decide(above, false)).toBe(SamplingDecision.NOT_RECORD);
+  });
+});
+
+describe('which requests are traced', () => {
+  it('skips probes, scrapes and the dashboard polls, keeps writes and single reads', () => {
+    expect(ignoreIncomingRequest({ method: 'GET', url: '/health' })).toBe(true);
+    expect(ignoreIncomingRequest({ method: 'GET', url: '/metrics' })).toBe(true);
+    expect(ignoreIncomingRequest({ method: 'GET', url: '/accounts?limit=20' })).toBe(true);
+    expect(ignoreIncomingRequest({ method: 'GET', url: '/transfers?limit=20' })).toBe(true);
+    expect(ignoreIncomingRequest({ method: 'POST', url: '/transfers' })).toBe(false);
+    expect(ignoreIncomingRequest({ method: 'POST', url: '/accounts' })).toBe(false);
+    expect(ignoreIncomingRequest({ method: 'GET', url: '/accounts/42' })).toBe(false);
   });
 });

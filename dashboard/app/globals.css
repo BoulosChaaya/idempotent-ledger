@@ -53,6 +53,7 @@ tr:last-child td { border-bottom: 0; }
 .tag.ok { color: var(--ok); }
 .tag.warn { color: var(--warn); }
 .tag.bad { color: var(--bad); font-weight: 700; }
+.tag.off { color: var(--muted); }
 .unavailable { color: var(--warn); }
 @media (max-width: 640px) {
   th:nth-child(5), td:nth-child(5) { display: none; }
