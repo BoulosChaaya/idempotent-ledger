@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# Plays the game day unattended, rounds 1-3, and records what each signal did
+# and when: which alerts fired and how many seconds after the break, how long
+# takeovers took, what the relays logged, what Jaeger holds. CI runs it so the
+# guide's "what to expect" (docs/gameday/) is checked against a real run, and
+# so the script itself keeps working.
+#
+#   ./scripts/gameday/smoke.sh            all three rounds
+#   ROUNDS="1" ./scripts/gameday/smoke.sh one round
+#   HOLD_S=120                            how long each fault stays in (seconds)
+#
+# Results: gameday-runs/<run>/smoke.txt, plus the usual audit evidence.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+
+ROUNDS=${ROUNDS:-"1 2 3"}
+HOLD_S=${HOLD_S:-120}
+G=./scripts/gameday/gameday.sh
+PROM=http://127.0.0.1:9090
+JAEGER=http://127.0.0.1:16686
+
+$G up
+# shellcheck disable=SC1091
+source gameday-runs/.state
+OUT=gameday-runs/$GAME_RUN_ID
+REPORT=$OUT/smoke.txt
+say() { echo "$*" | tee -a "$REPORT"; }
+psql_q() { docker compose exec -T postgres psql -U postgres -d ledger -tAc "$1"; }
+since() { echo $(( $(date +%s) - $1 )); }
+
+$G wait-green 300
+
+firing_names() {
+  curl -sS --max-time 5 "$PROM/api/v1/alerts" 2>/dev/null | node -e '
+    let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+      try {
+        for (const a of JSON.parse(s).data.alerts.filter((a) => a.state === "firing")) {
+          const l = a.labels; console.log(`${l.alertname}${l.instance || l.source ? "(" + (l.instance || l.source) + ")" : ""}`);
+        }
+      } catch {}
+    });' | sort -u
+}
+
+prom_value() { # PromQL → one number (or "none")
+  curl -sS --max-time 5 --get --data-urlencode "query=$1" "$PROM/api/v1/query" 2>/dev/null |
+    node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const r=JSON.parse(s).data.result;console.log(r.length?Math.round(Number(r[0].value[1])*10)/10:"none")}catch{console.log("none")}})'
+}
+
+owners() {
+  psql_q "SELECT COUNT(DISTINCT objid) || '/' || COUNT(DISTINCT pid) FROM pg_locks
+          WHERE locktype='advisory' AND granted AND objsubid=2 AND classid=734251"
+}
+
+# Every 2 s for $1 seconds: alerts as they start and stop firing, and the
+# partitions/relays count when it changes, each with seconds since $2.
+watch_signals() { # seconds, t0
+  local until=$(( $(date +%s) + $1 )) t0=$2 prev_alerts="" prev_owners="" a o
+  while (( $(date +%s) < until )); do
+    a=$(firing_names)
+    comm -13 <(echo "$prev_alerts") <(echo "$a") | sed '/^$/d' | while read -r x; do say "    +$(since "$t0")s  alert firing: $x"; done
+    comm -23 <(echo "$prev_alerts") <(echo "$a") | sed '/^$/d' | while read -r x; do say "    +$(since "$t0")s  alert resolved: $x"; done
+    prev_alerts=$a
+    o=$(owners 2>/dev/null || echo "?")
+    [ "$o" != "$prev_owners" ] && say "    +$(since "$t0")s  partitions owned / relays: $o"
+    prev_owners=$o
+    sleep 2
+  done
+}
+
+# How many transfer traces in Jaeger, from $1 to now, have a failed relay send span.
+jaeger_error_traces() { # epoch seconds
+  local from to
+  from=$(date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ); to=$(date -u -d "@$(( $(date +%s) + 5 ))" +%Y-%m-%dT%H:%M:%SZ)
+  curl -sS --max-time 10 --get "$JAEGER/api/v3/traces" \
+    --data-urlencode "query.serviceName=ledger-relay" \
+    --data-urlencode 'query.attributes={"error":"true"}' \
+    --data-urlencode "query.startTimeMin=$from" --data-urlencode "query.startTimeMax=$to" \
+    --data-urlencode "query.searchDepth=100" 2>/dev/null | node -e '
+      let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+        try {
+          const spans = (JSON.parse(s).result?.resourceSpans ?? []).flatMap((r) => (r.scopeSpans ?? []).flatMap((x) => x.spans ?? []));
+          const bad = spans.filter((sp) => sp.status?.code === 2 || sp.status?.code === "STATUS_CODE_ERROR");
+          console.log(`${new Set(bad.map((sp) => sp.traceId)).size} traces, ${bad.length} failed send spans`);
+        } catch { console.log("0 traces (none found)"); }
+      });'
+}
+
+# The first log line of an event since $2, trimmed, as an example for the guide.
+relay_log_sample() { # event, since
+  docker compose logs --no-color --since "$2" relay-1 relay-2 relay-3 2>/dev/null | grep "\"event\":\"$1\"" | head -1 | cut -c1-300 || true
+}
+
+relay_log_count() { # event, since (docker logs --since accepts epoch seconds)
+  docker compose logs --no-color --since "$2" relay-1 relay-2 relay-3 2>/dev/null | grep -c "\"event\":\"$1\"" || true
+}
+
+for r in $ROUNDS; do
+  say ""
+  say "== round $r"
+  $G break "$r" | tail -1
+  T0=$(date +%s)
+  case $r in
+    1) say "  broken: docker compose kill relay-2; watching ${HOLD_S}s"
+       watch_signals "$HOLD_S" "$T0"
+       say "  relay log lines since the break: ownership $(relay_log_count ownership "$T0")"
+       say "  example: $(relay_log_sample ownership "$T0")"
+       FIX="docker compose start relay-2" ;;
+    2) say "  broken: docker compose pause relay-2; watching ${HOLD_S}s"
+       watch_signals "$HOLD_S" "$T0"
+       say "  oldest unsent row, max during the round: $(prom_value "max_over_time(max(ledger_outbox_oldest_unsent_age_seconds)[$(since "$T0")s:5s])")s"
+       say "  relays live (membership locks), min during the round: $(prom_value "min_over_time(ledger_relays_live[$(since "$T0")s:5s])")"
+       say "  postgres log, idle-session timeouts since the break: $(docker compose logs --no-color --since "$T0" postgres 2>/dev/null | grep -c 'idle-session timeout' || true)"
+       say "  example: $(docker compose logs --no-color --since "$T0" postgres 2>/dev/null | grep 'idle-session timeout' | head -1 | cut -c1-300 || true)"
+       FIX="docker compose unpause relay-2" ;;
+    3) say "  broken: docker compose stop redpanda; watching ${HOLD_S}s"
+       watch_signals "$HOLD_S" "$T0"
+       say "  relay publish_failed log lines during the outage: $(relay_log_count publish_failed "$T0")"
+       say "  example: $(relay_log_sample publish_failed "$T0")"
+       say "  projector log lines during the outage: $(docker compose logs --no-color --since "$T0" projector 2>/dev/null | wc -l)"
+       say "  example: $(docker compose logs --no-color --since "$T0" projector 2>/dev/null | head -1 | cut -c1-300 || true)"
+       say "  outbox unsent at the end of the outage: $(psql_q "SELECT COUNT(*) FROM outbox WHERE sent_at IS NULL")"
+       say "  API outcomes during the outage (rate/s): created $(prom_value "sum(rate(ledger_transfer_requests_total{outcome=\"created\",replayed=\"false\"}[1m]))"), retryable $(prom_value "sum(rate(ledger_transfer_requests_total{outcome=\"retryable\"}[1m])) or vector(0)")"
+       FIX="docker compose start redpanda" ;;
+  esac
+  case $r in 1|2) svc=relay-2 ;; 3) svc=redpanda ;; esac
+  say "  docker compose ps -a $svc: $(docker compose ps -a --format '{{.Status}}' "$svc" 2>/dev/null)"
+  say "  fix: $FIX"
+  F0=$(date +%s)
+  $FIX >/dev/null 2>&1
+  watch_signals 30 "$F0"
+  if $G wait-green 300 > "$OUT/round-$r-green.txt" 2>&1; then
+    say "  green again $(since "$F0")s after the fix"
+  else
+    say "  NOT green 300s after the fix:"; tail -12 "$OUT/round-$r-green.txt" | tee -a "$REPORT"
+    exit 1
+  fi
+  if [ "$r" = 2 ]; then
+    say "  relay-2 after unpause: session_error $(relay_log_count session_error "$F0"), session_lost $(relay_log_count session_lost "$F0"), session_open $(relay_log_count session_open "$F0")"
+    say "  example: $(relay_log_sample session_lost "$F0")"
+  fi
+  if [ "$r" = 3 ]; then say "  Jaeger, relay traces with an error span since the break: $(jaeger_error_traces "$T0")"; fi
+  if [ "$r" != 1 ]; then
+    say "  gameday.sh slowest:"; $G slowest | tail -n +2 | tee -a "$REPORT"
+    id=$($G slowest 1 | grep -o '/trace/[0-9a-f]*' | head -1 | cut -d/ -f3)
+    if [ -n "$id" ]; then
+      say "  that trace in Jaeger: $(curl -sS --max-time 10 "$JAEGER/api/v3/traces/$id" 2>/dev/null | node -e '
+        let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+          try {
+            const spans = (JSON.parse(s).result?.resourceSpans ?? []).flatMap((r) => (r.scopeSpans ?? []).flatMap((x) => x.spans ?? []));
+            const t = spans.map((sp) => [Number(sp.startTimeUnixNano) / 1e9, Number(sp.endTimeUnixNano) / 1e9]);
+            const dur = Math.max(...t.map((x) => x[1])) - Math.min(...t.map((x) => x[0]));
+            console.log(`${spans.length} spans over ${dur.toFixed(1)} s: ${[...new Set(spans.map((sp) => sp.name))].join(", ")}`);
+          } catch { console.log("not found"); }
+        });')"
+    fi
+  fi
+done
+
+say ""
+rc=0; $G end || rc=$?
+echo
+echo "== smoke summary ($REPORT)"
+cat "$REPORT"
+exit "$rc"

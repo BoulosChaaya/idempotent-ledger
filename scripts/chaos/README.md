@@ -31,6 +31,6 @@ The exit code is 0 only if every audit passes. Results go into `docs/chaos/<scen
 
 **Watch a run:** prefix any script with `OBSERVE=1` to also start the monitor, Prometheus, Grafana (http://127.0.0.1:3001, dashboard "Ledger pipeline") and Jaeger (http://127.0.0.1:16686) with 5% of transfers traced (`TRACE_SAMPLE_RATIO` to change it). After the audit, the script lists every alert that fired during the run and saves it as `alerts-fired.txt`. Off by default, so plain runs stay comparable with the Phase 4 evidence.
 
-Tuning knobs (env): `WORKERS`, `DURATION_S`, `ACCOUNTS`, `TIMEOUT_MS`, `FIRST_ATTEMPT_TIMEOUT_MS`, `DUP_RETRY_PCT`, `DUPES_IN_FLIGHT`, `FUNDING`.
+Tuning knobs (env): `WORKERS`, `DURATION_S`, `ACCOUNTS`, `TIMEOUT_MS`, `FIRST_ATTEMPT_TIMEOUT_MS`, `DUP_RETRY_PCT`, `DUPES_IN_FLIGHT`, `FUNDING`, `PACE_MS` (pause per worker between transfers; 0 = none). The load also stops early on SIGTERM, finishing requests in flight before it reports, which is how the game day (`scripts/gameday/`) ends its open-ended load.
 
 Chaos flags (`src/chaos/flags.ts`) are off unless a script sets them: `CHAOS_LOCK_ORDER=from_to` (F01), `CHAOS_CRASH_AFTER_PUBLISH=N` (F08), `CHAOS_NO_LISTEN=1` (F10). A service running with one logs `CHAOS_FLAGS_ON` at startup.

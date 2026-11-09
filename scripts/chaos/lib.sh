@@ -15,7 +15,13 @@ new_run() { # [suffix]
   mkdir -p "$OUT"
   echo "run $RUN_ID → evidence in $OUT/"
 }
-new_run
+# The game day runs one game across several commands, so it passes the run it
+# started (KEEP_RUN_ID) instead of starting a new one each time.
+if [ -n "${KEEP_RUN_ID:-}" ]; then
+  RUN_ID=$KEEP_RUN_ID; OUT="${RUNS_DIR:-chaos-runs}/$RUN_ID"
+else
+  new_run
+fi
 
 log()   { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 psql_q() { docker compose exec -T postgres psql -U postgres -d ledger -tAc "$1"; }
@@ -121,6 +127,7 @@ start_load() {
     -e TIMEOUT_MS="${TIMEOUT_MS:-2000}" -e DUP_RETRY_PCT="${DUP_RETRY_PCT:-10}" \
     -e DUPES_IN_FLIGHT="${DUPES_IN_FLIGHT:-1}" -e ACCOUNTS="${ACCOUNTS:-20}" \
     -e FUNDING="${FUNDING:-10000000}" -e FIRST_ATTEMPT_TIMEOUT_MS="${FIRST_ATTEMPT_TIMEOUT_MS:-}" \
+    -e PACE_MS="${PACE_MS:-0}" \
     load > "$OUT/load.log" 2>&1 &
   LOAD_PID=$!
   wait_until "load generator running" 120 grep -q "workers for" "$OUT/load.log"
@@ -130,6 +137,12 @@ start_load() {
 wait_load() {
   log "wait for load to finish"
   local rc=0; wait "$LOAD_PID" || rc=$?
+  summarize_load "$rc"
+}
+
+# load.log → report.json and load-summary.txt; sets LOAD_RC for audit().
+summarize_load() { # load exit code
+  local rc=$1
   grep '^REPORT ' "$OUT/load.log" | sed 's/^REPORT //' > "$OUT/report.json" || true
   echo "load exit code: $rc (0 = no client-side errors)"
   node -e '
@@ -165,7 +178,7 @@ audit() {
   # out of the scrolling output: the load summary or results table, the
   # alerts list when observed, then the audit block.
   local f files=()
-  for f in load-summary.txt results.md alerts-fired.txt audit.txt; do
+  for f in load-summary.txt results.md alerts-fired.txt rounds.txt notes.txt audit.txt; do
     [ -s "$OUT/$f" ] && files+=("$OUT/$f")
   done
   echo "To send Claude, run this and send everything it prints:"
