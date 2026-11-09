@@ -12,14 +12,15 @@ RATES="300 350 400" STEP_S=60 ./scripts/perf/run.sh   # zoom in on a range
 ```
 
 1. Fresh stack (as the chaos scenarios): API, Postgres, Redpanda, 3 relays, the projector. The observability stack is **off** unless `OBSERVE=1`; on the dv6 it costs about a quarter of the throughput (F13, run 3).
-2. **One k6 run per rate** ([`scripts/perf/transfers.js`](../../scripts/perf/transfers.js), k6 v2.3.0, `ghcr.io/grafana/k6:2.3.0`):
+2. **A warm-up step,** 50/s for 30 s by default. It isn't recorded, but its transfers are audited like the rest. A freshly started API is slower for its first traffic, so without this the first recorded rate absorbed the cold start (results run 2).
+3. **One k6 run per rate** ([`scripts/perf/transfers.js`](../../scripts/perf/transfers.js), k6 v2.3.0, `ghcr.io/grafana/k6:2.3.0`):
    - **Open model:** the `constant-arrival-rate` executor starts that many transfers per second, whether or not earlier ones finished.
    - **New accounts per step:** each step creates 20 accounts and funds each once.
    - **Random pairs:** each transfer moves 1–999 cents between two of those accounts.
    - **Retries:** a timeout, network error or 503 is retried with the **same idempotency key** (up to 8 attempts, jittered backoff), as a correct client must.
    - **Replays:** 10% of transfers are sent again with the same key. The replay must come back 201, marked `Idempotent-Replayed: true`, with an identical body.
-3. Between steps, the script waits for the outbox to drain.
-4. At the end, the chaos audit runs over the whole run: money conserved, every 201 applied exactly once, projection = ledger, A8.
+4. Between steps, the script waits for the outbox to drain.
+5. At the end, the chaos audit runs over the whole run: money conserved, every 201 applied exactly once, projection = ledger, A8.
 
 ### What's measured, per rate
 

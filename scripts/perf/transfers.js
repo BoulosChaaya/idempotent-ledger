@@ -33,6 +33,10 @@ const REPLAY_PCT = Number(__ENV.REPLAY_PCT || 10); // share of transfers re-sent
 const MAX_ATTEMPTS = 8;
 const TIMEOUT = '5s';
 
+// Part of every idempotency key, so steps never share keys: "r<rate>" for
+// a recorded step, "warmup" for run.sh's unrecorded warm-up step.
+const TAG = __ENV.KEY_TAG || `r${RATE}`;
+
 if (!RUN_ID) throw new Error('RUN_ID is required (scripts/perf/run.sh sets it)');
 
 export const options = {
@@ -96,7 +100,7 @@ export function setup() {
     const res = post(
       '/transfers',
       { from_account_id: Number(source), to_account_id: Number(id), amount: FUNDING },
-      { 'idempotency-key': `${RUN_ID}-fund-r${RATE}-${i}` },
+      { 'idempotency-key': `${RUN_ID}-fund-${TAG}-${i}` },
       'setup',
     );
     if (res.status !== 201) throw new Error(`funding account ${id}: HTTP ${res.status}`);
@@ -111,7 +115,7 @@ export default function (data) {
   const b = (a + 1 + Math.floor(Math.random() * (n - 1))) % n; // never the same account
   const body = { from_account_id: data.customers[a], to_account_id: data.customers[b], amount: 1 + Math.floor(Math.random() * 999) };
   // Unique per step: iterationInTest restarts at 0 in every k6 run.
-  const key = `${RUN_ID}-t-r${RATE}-${exec.scenario.iterationInTest}`;
+  const key = `${RUN_ID}-t-${TAG}-${exec.scenario.iterationInTest}`;
 
   const t0 = Date.now();
   const res = sendWithRetries(body, key, 'POST /transfers');
