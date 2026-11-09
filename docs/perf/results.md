@@ -37,7 +37,32 @@ Laptop numbers: HP dv6 (i7-2630QM, 4 cores, 8 GB), Docker Compose, k6 on the sam
 
 ### Not measured in this run
 
-- **What the ceiling is made of:** CPU (4 cores shared by k6, Postgres, Redpanda and Node) or the API's 10-connection pool. The observability stack was off so it wouldn't cost throughput (F13 run 3).
-- **How to tell them apart, by changing one variable:**
-  1. Rerun with a bigger pool (`DB_POOL_MAX=20`) around the knee.
-  2. If the ceiling moves, the pool was the limit; if it doesn't, the CPU was.
+- **What the ceiling is made of:** CPU (4 cores shared by k6, Postgres, Redpanda and Node) or the API's 10-connection pool. The observability stack was off so it wouldn't cost throughput (F13 run 3). Run 2 tests the pool.
+
+## Run 2: pool doubled (Nov 9, 2026)
+
+`DB_POOL_MAX=20 RATES="200 250 300 350" ./scripts/perf/run.sh`: one variable changed from run 1, the API's connection pool from 10 to 20.
+
+| Target /s | Achieved /s | Dropped | p50 ms | p95 ms | p99 ms | max ms | Retries | Failed | Replay mismatch / unverified |
+|---|---|---|---|---|---|---|---|---|---|
+| 200 | 198.8 | 0 | 10 | 55 | 231 | 680 | 0 | 0 | 0 / 0 |
+| 250 | 248.7 | 0 | 12 | 35 | 76 | 301 | 0 | 0 | 0 / 0 |
+| 300 | 288.5 | 319 | 734 | 1013 | 1186.2 | 1712 | 0 | 0 | 0 / 0 |
+| 350 | 290.2 | 3198 | 1055 | 1271 | 1480 | 1914 | 0 | 0 | 0 / 0 |
+
+**Audit:** `AUDIT PASSED`, every check.
+- 62,487 transfers = 201s counted (A3)
+- 125,134 entries, all projected once
+- no deadlocks; A8 = 1
+- outbox lag p50 49 / p95 200 / max 935 ms
+
+### What it shows
+
+- **The pool isn't the ceiling.** Doubling it moved peak throughput from ~286/s to ~289/s, about 1%, which is within run-to-run noise. Something else saturates at ~285–290/s on this laptop. The run rules out the pool; it doesn't name the cause. The likely candidates:
+  - the single API process (Node runs JavaScript on one core)
+  - the 4 cores shared by everything, k6 included
+  - Postgres committing to the laptop's disk
+- **Keep the pool at 10.** Twice the connections bought no throughput. They cost Postgres memory, and more transactions run at once on the same 20 hot accounts.
+- **250/s ran cleanly** (p99 76 ms). Run 1 didn't test 250/s, so this isn't a comparison.
+- **The 200/s row is worse than in run 1** (p99 231 ms against 58 ms). It's also the first step of this run, the first traffic a freshly started API saw. In run 1 the first step (25/s) was also slower than the steps right after it (p50 15 ms against 9–11 ms), and here the next step, at a *higher* rate, has the better tail. So a cold start affects whichever rate goes first, and this row can't be compared with run 1's 200/s.
+- **Method fix this exposed:** the first step absorbs the cold start. `scripts/perf/run.sh` should run an unrecorded warm-up step before the recorded rates.

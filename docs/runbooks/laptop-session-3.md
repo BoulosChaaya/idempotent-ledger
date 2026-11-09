@@ -115,4 +115,6 @@ Evidence stays in `perf-runs/perf-<date>/` (k6 logs, one JSON per rate, `results
 
 ## Results: Nov 9, 2026
 
-Recorded in [docs/perf/results.md](../perf/results.md), run 1: ceiling about 285 transfers/s, usable about 200/s (p99 58 ms), and `AUDIT PASSED` with 57,620 transfers.
+Recorded in [docs/perf/results.md](../perf/results.md):
+- **Run 1:** ceiling about 285 transfers/s, usable about 200/s (p99 58 ms), `AUDIT PASSED` with 57,620 transfers.
+- **Run 2,** the pool doubled to 20: ceiling about 289/s, so the pool isn't the limit. `AUDIT PASSED` with 62,487 transfers.
