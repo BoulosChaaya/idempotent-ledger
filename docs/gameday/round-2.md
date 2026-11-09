@@ -31,8 +31,8 @@ In the order it happens. The first 15 seconds are the point of this round: watch
 | 0–15 s | Grafana → Pipeline → **Oldest unsent row age**, and the operator page's **Oldest unsent** | Climbs about 1 s per second. |
 | 5–10 s | Grafana → Processes → **Scrape targets up** | `relay relay-2:9464` drops to 0. A frozen process can't answer Prometheus (scrape timeout 4 s). relay-2's line in **Events published per relay** ends. |
 | 5–15 s | Alerts tab | **TargetDown** turns **Pending** for `relay-2:9464`. |
-| ~16 s | Grafana → Correctness | **Relays live** drops to `2`. Postgres has ended relay-2's session, freeing its locks. |
-| ~16–17 s | Grafana → Pipeline → **Partitions owned per relay** | relay-1 and relay-3 step from 4 to 6. The four climbing lines in **Outbox unsent** fall back to near 0, and **Oldest unsent row age** drops back to about 0. |
+| 16–17 s | Grafana → Correctness | **Relays live** drops to `2`. Postgres has ended relay-2's session, freeing its locks. |
+| 16–18 s | Grafana → Pipeline → **Partitions owned per relay** | relay-1 and relay-3 step from 4 to 6. The four climbing lines in **Outbox unsent** fall back to near 0, and **Oldest unsent row age** drops back to about 0. |
 | 20–30 s | Alerts tab, operator page | **TargetDown** turns **Firing**. **Firing alerts** shows `1`. It stays firing: the process is still frozen. |
 
 **What you won't see:** OutboxStalled. The oldest row peaks at about 16 s, under that alert's 30 s line. PartitionsUnowned doesn't fire either: the partitions had an owner the whole time, even if that owner was frozen.
@@ -61,7 +61,7 @@ docker compose logs --since 3m relay-2
 ```bash
 docker compose logs --since 3m relay-1 relay-3 | grep '"event":"ownership"'
 ```
-**Expected:** one line each, `"live":2,"target":6`, about 16 s after the break.
+**Expected:** one line each, `"live":2,"target":6`, 16–17 s after the break.
 
 **One transfer's view.** Every outbox row stores its transfer's trace id, so the events that waited longest lead straight to their traces:
 ```bash
@@ -80,9 +80,12 @@ The gap is the event waiting in relay-2's frozen partition until relay-1 or rela
 docker compose unpause relay-2
 ```
 **Expected, within a few seconds:**
-- relay-2 wakes up and its next query hits the session Postgres closed. In its logs (`docker compose logs --since 1m relay-2`): a `session_error` and/or `session_lost` line, then `session_open`, then `ownership` with `"live":3,"target":4`.
-- relay-1 and relay-3 each give 2 partitions back. **Partitions owned per relay** shows three lines at 4.
-- **TargetDown** goes back to Inactive.
+- relay-2 wakes up, and its next query hits the session Postgres closed. In its logs (`docker compose logs --since 1m relay-2`), three lines in this order:
+  - `"event":"session_lost","error":"terminating connection due to idle-session timeout","owned":[…]`. It finds out only now, and the error is the same timeout Postgres logged.
+  - `session_open`: a new connection.
+  - `ownership` with `"live":3,"target":4`.
+- For about 3 seconds while it rejoins, **Partitions owned** can read `8`. relay-1 and relay-3 give back 2 each as soon as they see 3 members, a moment before relay-2 takes them. Then it's 12 again, with three lines at 4 in **Partitions owned per relay**. That's too short for PartitionsUnowned, which needs 30 s.
+- **TargetDown** goes back to Inactive within a few seconds.
 
 **Rarely**, the freeze landed between a relay sending a batch to Kafka and marking it sent in the outbox. Then the new owner sends those rows again. The projector recognises them by sequence number and counts them as `duplicate` in **Projector events by result**, rather than applying them twice. If you see a `duplicate` blip, that's the at-least-once delivery being caught, not a bug.
 

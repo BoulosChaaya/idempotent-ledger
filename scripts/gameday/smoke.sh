@@ -35,7 +35,7 @@ firing_names() {
     let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
       try {
         for (const a of JSON.parse(s).data.alerts.filter((a) => a.state === "firing")) {
-          const l = a.labels; console.log(`${l.alertname}${l.instance || l.source ? "(" + (l.instance || l.source) + ")" : ""}`);
+          const l = a.labels; console.log(`${l.alertname}${l.source || l.instance ? "(" + (l.source || l.instance) + ")" : ""}`);
         }
       } catch {}
     });' | sort -u
@@ -117,7 +117,8 @@ for r in $ROUNDS; do
        say "  relay publish_failed log lines during the outage: $(relay_log_count publish_failed "$T0")"
        say "  example: $(relay_log_sample publish_failed "$T0")"
        say "  projector log lines during the outage: $(docker compose logs --no-color --since "$T0" projector 2>/dev/null | wc -l)"
-       say "  example: $(docker compose logs --no-color --since "$T0" projector 2>/dev/null | head -1 | cut -c1-300 || true)"
+       say "  projector log, first 12 lines of the outage:"
+       docker compose logs --no-color --since "$T0" projector 2>/dev/null | head -12 | cut -c1-200 | sed 's/^/    /' | tee -a "$REPORT" || true
        say "  outbox unsent at the end of the outage: $(psql_q "SELECT COUNT(*) FROM outbox WHERE sent_at IS NULL")"
        say "  API outcomes during the outage (rate/s): created $(prom_value "sum(rate(ledger_transfer_requests_total{outcome=\"created\",replayed=\"false\"}[1m]))"), retryable $(prom_value "sum(rate(ledger_transfer_requests_total{outcome=\"retryable\"}[1m])) or vector(0)")"
        FIX="docker compose start redpanda" ;;

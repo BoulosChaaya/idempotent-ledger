@@ -37,7 +37,7 @@ In the order it happens:
 | 10–15 s | Grafana → Relays and projector → **Relay trouble** | `publish failures` appear for each relay. A send gives up after the producer's 10 s timeout, then the relay waits (up to 5 s) and tries the same rows again. |
 | 15–25 s | Alerts tab | **TargetDown** for `redpanda:9644` and **MonitorSourceDown** for `kafka` turn **Firing**. |
 | ~60–70 s | Alerts tab | **OutboxStalled**: Pending once the oldest row passes 30 s, then Firing 30 s later. |
-| ~85–95 s | Alerts tab | **ProjectionLagging**: Pending once the lag passes 1,000 entries (about 25 s in), then Firing after a minute above it. |
+| ~95–100 s | Alerts tab | **ProjectionLagging**: Pending once the lag passes 1,000 entries (about 25 s in), then Firing after a minute above it. |
 | throughout | Operator page **Write → projected p95** | `idle`: nothing is being projected, so there's nothing to measure. |
 
 **What you won't see:** TransfersRetryable (the API never sheds a request), PartitionsUnowned (the relays are alive and own their partitions, they just can't deliver), or any change in **Ledger sum**.
@@ -48,13 +48,19 @@ In the order it happens:
 ```bash
 docker compose logs --since 3m relay-1 | grep '"event":"publish_failed"' | tail -3
 ```
-**Expected:** lines with `"event":"publish_failed"`, a `"partition"`, the number of `"rows"` in the batch it tried, the Kafka client's error, and `"retryInMs"`. The rows stay unmarked, and the same rows are retried next.
+**Expected:** lines like
+```
+{"t":"…","relay":"relay-1","event":"publish_failed","partition":0,"rows":1,"error":"Local: Message timed out","retryInMs":60}
+```
+`Local: Message timed out` is the Kafka client giving up after its 10 s limit. The rows stay unmarked, and the same rows are retried next. Across the three relays, expect roughly one line every 4 s in total.
 
 **What is the projector doing?**
 ```bash
 docker compose logs --since 3m projector | tail -5
 ```
-**Expected:** the projector is still running. It isn't receiving anything, and it reconnects by itself when the broker is back. It doesn't need restarting.
+**Expected:** the projector is still running, but its log is flooded. Instead of one JSON line per event like the relays, you'll see blocks spread over several lines, each starting with `{`. These come from the Kafka client library's built-in logger, reporting that it can't reach the broker. In CI it printed about 9,800 lines in 2 minutes. The projector itself is fine: it reconnects by itself when the broker is back, and doesn't need restarting.
+
+**This flood is a finding.** Write it down in step 7. Logs that scream during an outage bury the one line that matters, and multi-line blocks break any tool that reads one event per line. Fixing it comes after the game, as its own PR.
 
 **Is it stopped?**
 ```bash
@@ -68,7 +74,11 @@ docker compose ps -a redpanda
 - **Lookback:** Last 15 Minutes
 - Find Traces.
 
-**Expected:** traces marked with errors in red. Open one: `ledger.transfer`, then one or more red `send ledger.entries` spans (the failed attempts; click one to see the error), then a gap. Once Redpanda is back, a green `send` and the projector's `process ledger.entries` follow. Only the transfers at the head of each partition's queue get a failed attempt, so there are a handful of these, not hundreds.
+**Expected:** many traces with errors marked in red. In CI the search hit its limit at 100, with over 250 failed send spans between them. Every attempt re-sends the waiting rows, and each traced row records its own failed span. Open one:
+- `ledger.transfer`: the API writing the transfer.
+- One or more red `send ledger.entries` spans: the failed attempts. Click one to see `Local: Message timed out`.
+- A gap.
+- Once Redpanda is back, a successful `send` and the projector's `process ledger.entries`.
 
 ## 5. Fix
 
@@ -79,13 +89,13 @@ docker compose start redpanda
 - Redpanda is healthy within about 6 s (F09). The relays publish the whole backlog, so **Events published per relay** spikes and **Outbox unsent** falls to near 0.
 - The projector catches up, so **Projection lag** falls and balances return to `in sync`.
 - **Write → projected p95** jumps to about the outage length for the next minute. Those events really did wait that long. It falls back as new, fast events replace them in the window.
-- The alerts resolve as their conditions clear: TargetDown and MonitorSourceDown first, then OutboxStalled and ProjectionLagging once the backlog is delivered.
+- The alerts resolve as their conditions clear. In CI, TargetDown (Redpanda) cleared about 3 s after the fix, MonitorSourceDown about 9 s, OutboxStalled about 11 s, and ProjectionLagging once the projector caught up. Everything was green about 40 s after the fix.
 
 **After the backlog is delivered:**
 ```bash
 ./scripts/gameday/gameday.sh slowest
 ```
-**Expected:** waits about as long as the outage. Open one for the full story of a single transfer through the outage.
+**Expected:** waits about as long as the outage (126 s in CI, for a 120 s hold plus Redpanda's restart). Open one for the full story of a single transfer through the outage.
 
 ## 6. Green again
 

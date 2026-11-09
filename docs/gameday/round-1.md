@@ -71,9 +71,9 @@ docker compose logs --since 5m relay-1 relay-3 | grep '"event":"ownership"'
 docker compose start relay-2
 ```
 **Expected, within a few seconds:**
-- relay-2 is back, and the three relays settle at 4 partitions each. In the logs, relay-1 and relay-3 each give back 2, and relay-2 takes 4: `"live":3,"target":4`.
+- relay-2 is back in about 5 s, and the three relays settle at 4 partitions each. In the logs, relay-1 and relay-3 each give back 2, and relay-2 takes 4: `"live":3,"target":4`.
 - **Partitions owned per relay** shows three lines at 4 again.
-- **TargetDown** goes back to Inactive within one or two scrapes.
+- **TargetDown** goes back to Inactive about 10–15 s after the fix (12 s in CI).
 
 `start`, not `up`: it restarts the same container, with tracing still on.
 

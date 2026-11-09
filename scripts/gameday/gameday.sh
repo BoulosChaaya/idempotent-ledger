@@ -73,7 +73,7 @@ firing_alerts() {
       let alerts;
       try { alerts = JSON.parse(s).data.alerts; } catch { console.log("(Prometheus not reachable)"); return; }
       for (const a of alerts.filter((a) => a.state === "firing")) {
-        const l = a.labels, which = l.instance || l.source || "";
+        const l = a.labels, which = l.source || l.instance || "";
         console.log(which ? `${l.alertname} (${which})` : l.alertname);
       }
     });'
@@ -202,9 +202,11 @@ case "$CMD" in
     # the events that waited longest lead straight to their traces. Only
     # sampled ones (flag -01) are in Jaeger.
     echo "Traced transfers whose events waited longest between commit and publish:"
-    psql_q "SELECT '  ' || round(extract(epoch FROM sent_at - created_at), 1) || ' s  http://127.0.0.1:16686/trace/' || split_part(trace_parent, '-', 2)
+    # Both entries of a transfer share its trace: one line per trace.
+    psql_q "SELECT '  ' || round(extract(epoch FROM max(sent_at - created_at)), 1) || ' s  http://127.0.0.1:16686/trace/' || split_part(trace_parent, '-', 2)
             FROM outbox WHERE trace_parent LIKE '%-01' AND sent_at IS NOT NULL
-            ORDER BY sent_at - created_at DESC LIMIT ${2:-3}"
+            GROUP BY split_part(trace_parent, '-', 2)
+            ORDER BY max(sent_at - created_at) DESC LIMIT ${2:-3}"
     ;;
 
   note)
