@@ -10,6 +10,10 @@
 // Prints progress lines, then one final JSON report line (prefix "REPORT ").
 // The audit (scripts/chaos/audit.sh) checks the report against the database.
 //
+// Stops at DURATION_S, or earlier on SIGTERM / SIGINT (`docker stop`, used by
+// the game day): workers finish the request they're on, retries included, and
+// start no new one, so the report still counts every key the client sent.
+//
 // Run inside Compose: docker compose --profile chaos run --rm load
 
 const env = (name: string, fallback: string): string => process.env[name] || fallback;
@@ -28,6 +32,18 @@ const FUNDING = num('FUNDING', 10_000_000); // cents per account; F02 sets it lo
 // F3: a short timeout on the FIRST attempt only, so the server often commits
 // a transfer whose response the client never sees; retries use TIMEOUT_MS.
 const FIRST_ATTEMPT_TIMEOUT_MS = num('FIRST_ATTEMPT_TIMEOUT_MS', TIMEOUT_MS);
+// Pause per worker between transfers (0 = as fast as answers come back). The
+// game day uses a light, steady load: WORKERS=4, PACE_MS=200 is ~20/s.
+const PACE_MS = num('PACE_MS', 0);
+
+let stopping = false;
+for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+  process.on(signal, () => {
+    if (stopping) return;
+    stopping = true;
+    console.log(`load ${RUN_ID}: ${signal}, finishing in-flight requests`);
+  });
+}
 
 interface Reply {
   status: number; // 0 = timeout / network error
@@ -37,7 +53,7 @@ interface Reply {
 
 const report = {
   run_id: RUN_ID,
-  config: { ACCOUNTS, WORKERS, DURATION_S, TIMEOUT_MS, FIRST_ATTEMPT_TIMEOUT_MS, DUP_RETRY_PCT, DUPES_IN_FLIGHT, FUNDING },
+  config: { ACCOUNTS, WORKERS, DURATION_S, PACE_MS, TIMEOUT_MS, FIRST_ATTEMPT_TIMEOUT_MS, DUP_RETRY_PCT, DUPES_IN_FLIGHT, FUNDING },
   accounts: [] as number[],
   keys_sent: 0,
   final: {} as Record<string, number>, // final status per key → count
@@ -110,7 +126,11 @@ async function setup(): Promise<{ source: number; accounts: number[] }> {
 }
 
 async function worker(w: number, accounts: number[], deadline: number): Promise<void> {
-  for (let n = 0; Date.now() < deadline; n++) {
+  for (let n = 0; !stopping && Date.now() < deadline; n++) {
+    if (n > 0 && PACE_MS > 0) {
+      await sleep(PACE_MS);
+      if (stopping || Date.now() >= deadline) break;
+    }
     const from = accounts[Math.floor(Math.random() * accounts.length)]!;
     let to = from;
     while (to === from) to = accounts[Math.floor(Math.random() * accounts.length)]!;

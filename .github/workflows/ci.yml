@@ -88,6 +88,11 @@ jobs:
       - name: Load test smoke (k6, 2 short open-model steps, then the audit)
         run: RATES="20 40" STEP_S=10 WARMUP_S=5 ./scripts/perf/run.sh
 
+      # Plays game day rounds 1-3 unattended and records when each signal
+      # appeared, which is what docs/gameday/ tells the player to expect.
+      - name: Game day smoke (rounds 1-3, each fault held 120 s)
+        run: ./scripts/gameday/smoke.sh
+
       - name: Upload chaos evidence
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -96,6 +101,7 @@ jobs:
           path: |
             chaos-runs/
             perf-runs/
+            gameday-runs/
           if-no-files-found: ignore
           retention-days: 7
 
