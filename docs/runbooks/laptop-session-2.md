@@ -233,6 +233,8 @@ The Kafka client's offset-fetch segfault (decision 0011) is tracked upstream in 
 
 Run from `main` at PR #34 (5a, 5b, 5c, 5e merged).
 
+**Build (1.3):** about 824 s (~14 min) for `docker compose --profile test --profile chaos build`, all images including the operator page's `next build`. CI builds the same set in 97 s.
+
 **Tests:** `Test Files 16 passed (16)`, `Tests 99 passed (99)`, 33.6 s. That includes the Redpanda tests the dev workspace skips.
 
 **Pipeline:** `E2E PIPELINE PASSED` (21 transfers, projection = ledger, 4/4/4 partitions per relay).
@@ -271,7 +273,7 @@ Run from `main` at PR #34 (5a, 5b, 5c, 5e merged).
 
 Grafana alone is 44% of the stack's memory. On the dv6's 8 GB that's affordable, and it only runs with `OBSERVE=1` or `metrics-check.sh`.
 
-**F13 observed (Part 2):** `AUDIT PASSED`; the only alert was `TargetDown` for the killed relay. Full numbers, dashboard readings, and the comparison with the unobserved run are in [F13-relay-dies.md](../chaos/F13-relay-dies.md), run 3.
+**F13 observed (Part 2):** `AUDIT PASSED`; the only alert was `TargetDown` for the killed relay. The monitor logged `kafka_worker_exited` once (`grep -c` on the run's `services.log`), at the start of the run, when the stack was fresh. That's the same moment the Kafka client's offset-fetch crash first showed in CI (decision 0011): the child process died, the monitor replaced it, and the run's metrics carried on. The "Monitor sources" panel shows the restart. Full numbers, dashboard readings, and the comparison with the unobserved run are in [F13-relay-dies.md](../chaos/F13-relay-dies.md), run 3.
 
 **Findings fixed in PR "Laptop session 2 findings"** (branch `p5/display-fixes`):
 - accounts with no entries showed as "not projected yet"
