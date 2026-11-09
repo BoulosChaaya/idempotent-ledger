@@ -21,13 +21,19 @@ function Stat({ label, value, tone, hint }: { label: string; value: string; tone
 
 // Unavailable sources render as such, never as zero: a dead monitor must not
 // look like an empty, healthy outbox.
+// NaN is Prometheus's answer for a rate over a window with no events (0/0):
+// the source is up, there was just nothing to measure, so "idle", not
+// "no data" (which means the series is missing, e.g. the process is down).
 function stat(r: Result<number | null>, fmt: (n: number | null) => string, tone: (n: number) => Tone): [string, Tone] {
   if (!r.ok) return [`unavailable (${r.error})`, 'off'];
   if (r.value === null) return ['no data', 'off'];
+  if (Number.isNaN(r.value)) return ['idle', 'ok'];
   return [fmt(r.value), tone(r.value)];
 }
 
 function projectionState(a: AccountRow): { text: string; tone: Tone } {
+  // No entries yet: there is nothing to project, so this isn't lag.
+  if (a.entry_seq === '0' && a.projected_seq === null) return { text: 'no entries', tone: 'off' };
   if (a.projected_seq === null) return { text: 'not projected yet', tone: 'warn' };
   const behind = BigInt(a.entry_seq) - BigInt(a.projected_seq);
   if (behind === 0n && a.projected_balance === a.balance) return { text: 'in sync', tone: 'ok' };
@@ -74,7 +80,7 @@ export default async function Page() {
           <Stat label="Partitions owned" value={ownedText} tone={ownedTone} hint="Outbox partitions with a live relay." />
           <Stat label="Kafka lag" value={kafkaText} tone={kafkaTone} hint="Messages the projector hasn't consumed." />
           <Stat label="Projection lag" value={projText} tone={projTone} hint="Ledger entries not yet projected." />
-          <Stat label="Write → projected p95" value={p95Text} tone={p95Tone} hint="Last minute, end to end." />
+          <Stat label="Write → projected p95" value={p95Text} tone={p95Tone} hint="Last minute, end to end. Idle = no transfers in that minute." />
         </div>
       </section>
 

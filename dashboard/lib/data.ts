@@ -59,7 +59,9 @@ interface PromResponse {
 }
 
 // One number from an instant query, or null when the series is absent (for
-// example the monitor can't reach Kafka, so it dropped that series).
+// example the monitor can't reach Kafka, so it dropped that series). NaN is
+// passed through: it's Prometheus's answer for a ratio over an empty window,
+// and the page shows it as "idle", not as missing.
 async function promScalar(query: string): Promise<Result<number | null>> {
   const r = await getJson<PromResponse>(`${prometheusUrl()}/api/v1/query?query=${encodeURIComponent(query)}`);
   if (!r.ok) return r;
@@ -67,6 +69,7 @@ async function promScalar(query: string): Promise<Result<number | null>> {
   const first = r.value.data.result[0];
   if (!first) return { ok: true, value: null };
   const n = Number(first.value[1]);
+  if (Number.isNaN(n)) return { ok: true, value: Number.NaN };
   return { ok: true, value: Number.isFinite(n) ? n : null };
 }
 

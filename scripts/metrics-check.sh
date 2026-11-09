@@ -87,9 +87,12 @@ wait_until "projector recorded end-to-end lag"      30 at_least 'projector_event
 wait_until "relays published events"                30 at_least 'sum(relay_events_published_total)' 1
 
 or_na() { local v; v=$(prom "$1"); echo "${v:-n/a}"; }
+# Seconds from Prometheus → "24.5 ms"; "idle" for NaN (no events in the window).
+or_na_ms() { local v; v=$(prom "$1"); [ -z "$v" ] && { echo n/a; return; }
+  node -e 'const v=Number(process.argv[1]);console.log(Number.isNaN(v)?"idle":(v*1000).toFixed(1)+" ms")' "$v"; }
 echo "== readings"
 echo "   relays owning partitions:  $(or_na 'count(relay_partitions_owned > 0)')"
-echo "   API p95 latency, POST /transfers (s): $(or_na 'histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{route="/transfers"}[1m])))')"
-echo "   pipeline p95 lag, write → projected (s): $(or_na 'histogram_quantile(0.95, sum by (le) (rate(projector_event_lag_seconds_bucket[1m])))')"
+echo "   API p95 latency, POST /transfers: $(or_na_ms 'histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{route="/transfers"}[1m])))')"
+echo "   pipeline p95 lag, write → projected: $(or_na_ms 'histogram_quantile(0.95, sum by (le) (rate(projector_event_lag_seconds_bucket[1m])))')"
 echo "   projection lag (entries): $(or_na 'ledger_projection_lag_entries')"
 echo "   firing alerts: $(curl -sS "$PROM/api/v1/alerts" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const a=JSON.parse(s).data.alerts.filter(x=>x.state==="firing").map(x=>x.labels.alertname);console.log(a.join(", ")||"none")})')"

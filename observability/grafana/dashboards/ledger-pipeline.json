@@ -1483,7 +1483,7 @@
     {
       "type": "timeseries",
       "title": "Event loop lag p99",
-      "description": "How long callbacks wait behind other work in each Node process. High here makes every latency above worse.",
+      "description": "How long callbacks wait behind other work in each Node process. The client samples every 10 ms (its default eventLoopMonitoringPrecision), so ~10\u201311 ms is the measurement floor, not lag: read only what rises above it.",
       "id": 27,
       "datasource": {
         "type": "prometheus",
