@@ -26,7 +26,7 @@ All numbers are laptop numbers (HP dv6, i7-2630QM, 8 GB) from synthetic load.
 | 5a | `p5/metrics` | Prometheus metrics in every process, the monitor exporter, Prometheus with alert rules | `./scripts/metrics-check.sh` |
 | 5b | `p5/grafana` | Grafana, provisioned as code: one dashboard for the pipeline; `OBSERVE=1` for chaos runs | `OBSERVE=1` F13, watched on the dashboard |
 | 5c | `p5/tracing` | OpenTelemetry traces: API → outbox row → relay → Redpanda → projector, one trace per transfer; Jaeger | `./scripts/trace-check.sh`, then one transfer followed in Jaeger |
-| 5d | `p5/k6` | k6 load test, p50/p95/p99 recorded | k6 run, numbers into `docs/perf/` |
+| 5d | `p5/k6` | k6 open-model load test, latency per arrival rate, audited afterwards ([docs/perf](perf/README.md), decision 0015) | `./scripts/perf/run.sh`, numbers into `docs/perf/results.md` |
 | 5e | `p5/dashboard` | Thin Next.js dashboard: balances (ledger beside projection), recent transfers, outbox and consumer lag | `./scripts/dashboard-check.sh`, then open it during an `OBSERVE=1` run |
 | 5f | `p5/game-day` | Game day: a script breaks something at random; find it from dashboards and logs only; incident report | the game day itself |
 

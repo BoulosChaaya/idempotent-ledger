@@ -11,7 +11,7 @@ SCENARIO=${SCENARIO:?scenario script must set SCENARIO}
 # Scripts with several phases (F01) call new_run again per phase.
 new_run() { # [suffix]
   RUN_ID=$(echo "$SCENARIO" | tr -cd 'A-Za-z0-9')-$(date +%Y%m%d-%H%M%S)${1:+-$1}
-  OUT="chaos-runs/$RUN_ID"
+  OUT="${RUNS_DIR:-chaos-runs}/$RUN_ID"
   mkdir -p "$OUT"
   echo "run $RUN_ID → evidence in $OUT/"
 }
@@ -137,7 +137,7 @@ wait_load() {
     console.log(`  keys sent ${r.keys_sent}, final ${JSON.stringify(r.final)}, retries ${JSON.stringify(r.retries)}`);
     console.log(`  replays checked ${r.replays_checked}, replay mismatches ${r.replay_mismatch}, in-flight dupe mismatches ${r.dupes_in_flight_mismatch}, gave up ${r.gave_up}`);
     console.log(`  latency ms p50 ${r.latency_ms.p50} / p95 ${r.latency_ms.p95} / p99 ${r.latency_ms.p99} / max ${r.latency_ms.max} (numbers from this machine)`);
-  ' "$OUT/report.json" || echo "  (no report: load generator did not finish)"
+  ' "$OUT/report.json" 2>&1 | tee "$OUT/load-summary.txt" || echo "  (no report: load generator did not finish)"
   LOAD_RC=$rc
 }
 
@@ -160,7 +160,15 @@ audit() {
   set -e
   if [[ "${LOAD_RC:-0}" != 0 ]]; then echo "LOAD CLIENT CHECKS FAILED (see $OUT/load.log)"; rc=1; fi
   echo
-  echo "Evidence saved in $OUT/ (load.log, report.json, audit.txt, services.log)."
-  echo "Send Claude: this audit output and the load summary above."
+  echo "Evidence saved in $OUT/."
+  # Exactly what to send, from the saved files, so nothing has to be picked
+  # out of the scrolling output: the load summary or results table, the
+  # alerts list when observed, then the audit block.
+  local f files=()
+  for f in load-summary.txt results.md alerts-fired.txt audit.txt; do
+    [ -s "$OUT/$f" ] && files+=("$OUT/$f")
+  done
+  echo "To send Claude, run this and send everything it prints:"
+  echo "  cat ${files[*]}"
   return "$rc"
 }
