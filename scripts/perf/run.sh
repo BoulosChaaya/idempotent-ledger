@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Latency against offered load (Phase 5d, docs/perf/README.md, decision 0015).
+#
+#   fresh stack → 3 relays + projector → for each rate in RATES: one k6 run
+#   (open model, constant arrival rate, STEP_S seconds) → wait for the
+#   pipeline to drain → next rate → the chaos audit over the whole run
+#   (money conserved, nothing applied twice, projection = ledger).
+#
+# Usage: ./scripts/perf/run.sh
+#   RATES="25 50 100 200 300 400"  transfers/s to step through (default; spans
+#                              the ~285/s the closed-model chaos load reached in F13 run 2)
+#   STEP_S=60                  seconds per rate
+#   OBSERVE=1                  also start metrics, dashboards and tracing (costs
+#                              throughput on the laptop; off for recorded numbers)
+# Evidence: perf-runs/<run>/ (k6 logs, one JSON per rate, results.md, audit.txt).
+SCENARIO=perf; RUNS_DIR=perf-runs; source "$(dirname "$0")/../chaos/lib.sh"
+
+RATES=${RATES:-"25 50 100 200 300 400"}
+STEP_S=${STEP_S:-60}
+ACCOUNTS=${ACCOUNTS:-20}
+
+fresh_stack; start_pipeline; mark_baseline; start_sampler
+
+outbox_drained() { [ "$(psql_q "SELECT COUNT(*) FROM outbox WHERE sent_at IS NULL")" = 0 ]; }
+
+steps=0
+for rate in $RATES; do
+  log "rate $rate/s for ${STEP_S}s"
+  set +e
+  docker compose --profile perf run --rm --no-deps \
+    -e RUN_ID="$RUN_ID" -e RATE="$rate" -e DURATION="${STEP_S}s" -e ACCOUNTS="$ACCOUNTS" \
+    k6 run --quiet /scripts/transfers.js > "$OUT/k6-r$rate.log" 2>&1
+  rc=$?
+  set -e
+  # k6 exits 99 when a threshold fails (here: a replay mismatch).
+  grep -v '^K6_RESULT ' "$OUT/k6-r$rate.log" | grep -E '^(rate|created|transfer ms)' || true
+  grep '^K6_RESULT ' "$OUT/k6-r$rate.log" | sed 's/^K6_RESULT //' > "$OUT/r$rate.json" || true
+  if [ ! -s "$OUT/r$rate.json" ]; then
+    echo "FAILED: k6 produced no result for rate $rate (exit $rc); see $OUT/k6-r$rate.log"; exit 1
+  fi
+  [ "$rc" = 0 ] || echo "k6 exit code $rc (99 = a correctness threshold failed)"
+  steps=$((steps + 1))
+  wait_until "outbox drained before the next step" 300 outbox_drained
+done
+
+log "results (numbers from this machine)"
+# The chaos audit reads a report.json: total 201s for this run's transfer
+# keys (A3) and how many funding transfers to expect (A3b).
+node -e '
+  const fs = require("fs"); const [out, rates, accounts] = process.argv.slice(1);
+  const rs = rates.trim().split(/\s+/).map((r) => JSON.parse(fs.readFileSync(`${out}/r${r}.json`, "utf8")));
+  const created = rs.reduce((n, r) => n + r.created, 0);
+  fs.writeFileSync(`${out}/report.json`, JSON.stringify({ final: { 201: created }, config: { ACCOUNTS: Number(accounts) * rs.length } }));
+  const rows = rs.map((r) => `| ${r.rate_target} | ${r.rate_achieved} | ${r.dropped_iterations} | ${r.transfer_ms.p50} | ${r.transfer_ms.p95} | ${r.transfer_ms.p99} | ${r.transfer_ms.max} | ${r.retries} | ${r.failed} | ${r.replay_mismatch} / ${r.replay_unverified} |`);
+  const md = ["| Target /s | Achieved /s | Dropped | p50 ms | p95 ms | p99 ms | max ms | Retries | Failed | Replay mismatch / unverified |",
+              "|---|---|---|---|---|---|---|---|---|---|", ...rows].join("\n");
+  fs.writeFileSync(`${out}/results.md`, md + "\n");
+  console.log(md);
+' "$OUT" "$RATES" "$ACCOUNTS"
+
+audit

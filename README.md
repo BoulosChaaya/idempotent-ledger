@@ -18,6 +18,7 @@ docker compose run --rm test               # integration tests (before relays: t
 ./scripts/trace-check.sh                   # tracing on, one transfer's trace api → relay → projector in Jaeger
                                            # Prometheus :9090 · Grafana :3001 · dashboard :3002 · Jaeger :16686 (all 127.0.0.1)
 OBSERVE=1 ./scripts/chaos/F13-relay-dies.sh # any chaos scenario, watched on the dashboard
+./scripts/perf/run.sh                      # k6 load test: latency per arrival rate, then the audit (docs/perf)
 docker compose down                        # add -v to also delete data
 ```
 
@@ -27,7 +28,7 @@ Every failure the design claims to survive has a script in [`scripts/chaos/`](sc
 
 ## Stack
 
-NestJS 12 (Fastify adapter) · PostgreSQL 17 with raw SQL via `pg` · dbmate SQL migrations · Redpanda (Kafka API) · Prometheus · Grafana · OpenTelemetry · Jaeger · Next.js 16 (dashboard) · Vitest · Docker Compose · GitHub Actions
+NestJS 12 (Fastify adapter) · PostgreSQL 17 with raw SQL via `pg` · dbmate SQL migrations · Redpanda (Kafka API) · Prometheus · Grafana · OpenTelemetry · Jaeger · Next.js 16 (dashboard) · k6 · Vitest · Docker Compose · GitHub Actions
 
 All numbers in this repo are laptop numbers (HP dv6, i7-2630QM, 8 GB) from synthetic load.
 

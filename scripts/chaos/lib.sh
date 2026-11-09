@@ -11,7 +11,7 @@ SCENARIO=${SCENARIO:?scenario script must set SCENARIO}
 # Scripts with several phases (F01) call new_run again per phase.
 new_run() { # [suffix]
   RUN_ID=$(echo "$SCENARIO" | tr -cd 'A-Za-z0-9')-$(date +%Y%m%d-%H%M%S)${1:+-$1}
-  OUT="chaos-runs/$RUN_ID"
+  OUT="${RUNS_DIR:-chaos-runs}/$RUN_ID"
   mkdir -p "$OUT"
   echo "run $RUN_ID → evidence in $OUT/"
 }

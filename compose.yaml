@@ -287,6 +287,19 @@ services:
       retries: 20
     restart: "no"
 
+  # k6 load test (Phase 5d, decision 0015). Only with --profile perf; run by
+  # scripts/perf/run.sh. Same machine as the stack, so on the laptop k6 and
+  # the system share its 4 cores: numbers are for this machine as a whole.
+  k6:
+    image: ghcr.io/grafana/k6:2.3.0
+    profiles: ["perf"]
+    environment:
+      API_URL: http://api:3000
+      K6_NO_USAGE_REPORT: "true" # no anonymous usage report to Grafana Labs
+    volumes:
+      - ./scripts/perf:/scripts:ro
+    restart: "no"
+
   # Chaos load generator (src/chaos/load.ts), only with --profile chaos.
   # Scripts pass its settings with -e; see scripts/chaos/lib.sh start_load.
   load:

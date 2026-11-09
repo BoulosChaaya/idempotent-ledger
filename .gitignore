@@ -15,6 +15,7 @@ coverage/
 # Local run output
 k6-results/
 chaos-runs/
+perf-runs/
 *.log
 
 # Editor / OS

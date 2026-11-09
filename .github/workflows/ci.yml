@@ -84,12 +84,18 @@ jobs:
           OBSERVE=1 ./scripts/chaos/F13-relay-dies.sh
           ./scripts/chaos/F09-redpanda-restart.sh
 
+      # Keeps the k6 harness working; CI-runner numbers are not results.
+      - name: Load test smoke (k6, 2 short open-model steps, then the audit)
+        run: RATES="20 40" STEP_S=10 ./scripts/perf/run.sh
+
       - name: Upload chaos evidence
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: chaos-runs
-          path: chaos-runs/
+          path: |
+            chaos-runs/
+            perf-runs/
           if-no-files-found: ignore
           retention-days: 7
 
