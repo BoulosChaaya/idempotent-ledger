@@ -110,3 +110,11 @@ Evidence stays in `perf-runs/perf-<date>/` (k6 logs, one JSON per rate, `results
 | `k6 exit code 99` | a replay came back different: a real correctness problem | stop and send Claude the step's three lines and the log |
 | `Insufficient VUs` warnings in a log | k6 hit its VU cap at that rate | expected past capacity: that's what "Dropped" counts |
 | Laptop very slow or unresponsive at 400/s | 4 cores shared by k6 and the whole stack | wait for the step to finish (60 s plus drain); tell Claude |
+
+---
+
+## Results: Nov 9, 2026
+
+Recorded in [docs/perf/results.md](../perf/results.md):
+- **Run 1:** ceiling about 285 transfers/s, usable about 200/s (p99 58 ms), `AUDIT PASSED` with 57,620 transfers.
+- **Run 2,** the pool doubled to 20: ceiling about 289/s, so the pool isn't the limit. `AUDIT PASSED` with 62,487 transfers.
