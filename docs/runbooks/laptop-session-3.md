@@ -54,10 +54,42 @@ At the end:
 - **Retries:** the API shedding load with 503s. Each retry reuses the same idempotency key, so nothing is doubled; the audit proves it.
 - **Failed and replay mismatch** should be `0`.
 
-**Send Claude:**
-1. the results table
-2. the audit block
-3. if the 400/s row shows `0` dropped, say so: the laptop wasn't saturated yet, and Claude will give you a higher range to run
+### What to send Claude
+
+You don't need to copy anything from the scrolling output. The script saves both parts to files, and its last line prints the exact `cat` command to run. The commands below do the same for the newest run, if that line has scrolled away.
+
+### Terminal
+```bash
+RUN=$(ls -td perf-runs/*/ | head -1)
+echo "$RUN"
+cat "$RUN/results.md"
+cat "$RUN/audit.txt"
+```
+
+**Send Claude everything those commands print.** It looks like this (the numbers will differ):
+
+```
+perf-runs/perf-20261110-031502/
+| Target /s | Achieved /s | Dropped | p50 ms | p95 ms | p99 ms | max ms | Retries | Failed | Replay mismatch / unverified |
+|---|---|---|---|---|---|---|---|---|---|
+| 25 | 25 | 0 | … | … | … | … | 0 | 0 | 0 / 0 |
+| … one row per rate … |
+  waiting for outbox to drain and projection to catch up...
+  caught up 0s after the load ended (consumer lag drain time)
+
+  PASS  A1   sum of all entries (= 0)
+  … one PASS or FAIL line per check …
+
+  evidence (not pass/fail):
+    projector applied: …
+    …
+AUDIT PASSED
+```
+
+- The first part (the table) is the **results**: one row per rate.
+- The second part, from `waiting for outbox…` to `AUDIT PASSED` (or `AUDIT FAILED`), is the **audit block**. It's the same kind of block you sent for F13.
+
+If the 400/s row shows `0` under **Dropped**, also tell Claude: the laptop wasn't saturated yet, and Claude will give you a higher range to run.
 
 ## 4. Stop
 
