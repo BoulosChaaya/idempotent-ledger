@@ -1,8 +1,8 @@
-# Game day: rounds 1–3
+# Game day
 
 **Machine:** HP dv6 (i7-2630QM, 4 cores, 8 GB), Ubuntu, Docker Compose.
 **Goal:** break the running system on purpose, one piece at a time, and handle each break the way an operator would. You find it on the dashboards, confirm it in the logs and traces, fix it with one command, and check that everything is healthy again.
-**Time:** about an hour. Setup takes 5 minutes, and each round 10–15 minutes.
+**Time:** about an hour for rounds 1–3 or for rounds 4–6. Setup takes 5 minutes, and each round 10–15 minutes. Play them as two games, each starting with `up` and ending with `end`.
 
 The chaos scenarios (Phase 4) proved the system survives these faults. They were run by scripts and judged by the audit. Here a person runs them, and the question changes from "did it survive?" to "would you have known, and how fast?"
 
@@ -28,7 +28,7 @@ Every command runs from `~/Downloads/idempotent-ledger`. Every expected time bel
 | `./scripts/gameday/gameday.sh note "…"` | Saves one line in this game's notes, tagged with the open round. |
 | `./scripts/gameday/gameday.sh end` | Stops the load cleanly, runs the full audit, and prints the command whose output you send Claude. |
 
-**The green check** reads six things, each printed as `ok` or `NO`:
+**The green check** reads seven things, each printed as `ok` or `NO`:
 
 | Check | Green means |
 |---|---|
@@ -36,6 +36,7 @@ Every command runs from `~/Downloads/idempotent-ledger`. Every expected time bel
 | Partitions | All 12 outbox partitions are owned, by 3 relays. |
 | Outbox | The oldest unpublished event is under 10 s old. |
 | Projection lag | Fewer than 1,000 ledger entries are waiting to be projected (the alert's line). |
+| Open transactions | None has been open for 10 s or more. The API's own transactions last milliseconds, so a long one is a session holding its locks. |
 | Alerts | None firing. |
 | Load | The load generator is still running. |
 
@@ -128,8 +129,11 @@ Spend two minutes looking at the healthy state in each tab before round 1.
 | 1 | A relay is killed | The work, yes, within 1–2 s. The relay stays down until restarted. | [round-1.md](round-1.md) |
 | 2 | A relay freezes, its connection still open | **Partly.** Its work moves after about 15 s. The frozen process stays frozen until unpaused. | [round-2.md](round-2.md) |
 | 3 | Redpanda (Kafka) stops | No. Writes keep working, but nothing is delivered until it's back. | [round-3.md](round-3.md) |
+| 4 | The projector stops | No. Events wait in Redpanda, and the projection stops moving. | [round-4.md](round-4.md) |
+| 5 | A forgotten transaction holds a row lock | No. Writes almost stop, and **no alert fires**. | [round-5.md](round-5.md) |
+| 6 | The monitor stops | No. The ledger is fine, but most dashboards and alerts go blind. | [round-6.md](round-6.md) |
 
-Rounds 4–6 (projector stopped, a stuck transaction holding a row lock, the monitor stopped) come in the next PR.
+Rounds 1–3 were game 1 ([incident reports](../incidents/README.md)). Rounds 4–6 are game 2: `break 4`, `break 5`, `break 6` in one game.
 
 ## After the game
 

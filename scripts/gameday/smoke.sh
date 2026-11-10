@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Plays the game day unattended, rounds 1-3, and records what each signal did
+# Plays the game day unattended, rounds 1-6, and records what each signal did
 # and when: which alerts fired and how many seconds after the break, how long
 # takeovers took, what the relays logged, what Jaeger holds. CI runs it so the
 # guide's "what to expect" (docs/gameday/) is checked against a real run, and
 # so the script itself keeps working.
 #
-#   ./scripts/gameday/smoke.sh            all three rounds
+#   ./scripts/gameday/smoke.sh            all six rounds
 #   ROUNDS="1" ./scripts/gameday/smoke.sh one round
 #   HOLD_S=120                            how long each fault stays in (seconds)
 #
@@ -13,7 +13,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
-ROUNDS=${ROUNDS:-"1 2 3"}
+ROUNDS=${ROUNDS:-"1 2 3 4 5 6"}
 HOLD_S=${HOLD_S:-120}
 G=./scripts/gameday/gameday.sh
 PROM=http://127.0.0.1:9090
@@ -68,11 +68,11 @@ watch_signals() { # seconds, t0
 }
 
 # How many transfer traces in Jaeger, from $1 to now, have a failed relay send span.
-jaeger_error_traces() { # epoch seconds
-  local from to
+jaeger_error_traces() { # epoch seconds, [service]
+  local from to svc=${2:-ledger-relay}
   from=$(date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ); to=$(date -u -d "@$(( $(date +%s) + 5 ))" +%Y-%m-%dT%H:%M:%SZ)
   curl -sS --max-time 10 --get "$JAEGER/api/v3/traces" \
-    --data-urlencode "query.serviceName=ledger-relay" \
+    --data-urlencode "query.serviceName=$svc" \
     --data-urlencode 'query.attributes={"error":"true"}' \
     --data-urlencode "query.startTimeMin=$from" --data-urlencode "query.startTimeMax=$to" \
     --data-urlencode "query.searchDepth=100" 2>/dev/null | node -e '
@@ -80,7 +80,9 @@ jaeger_error_traces() { # epoch seconds
         try {
           const spans = (JSON.parse(s).result?.resourceSpans ?? []).flatMap((r) => (r.scopeSpans ?? []).flatMap((x) => x.spans ?? []));
           const bad = spans.filter((sp) => sp.status?.code === 2 || sp.status?.code === "STATUS_CODE_ERROR");
-          console.log(`${new Set(bad.map((sp) => sp.traceId)).size} traces, ${bad.length} failed send spans`);
+          const names = [...new Set(bad.map((sp) => sp.name))].join(", ");
+          const msg = bad[0]?.status?.message ?? "";
+          console.log(`${new Set(bad.map((sp) => sp.traceId)).size} traces, ${bad.length} error spans (${names})${msg ? "; first: " + msg.slice(0, 160) : ""}`);
         } catch { console.log("0 traces (none found)"); }
       });'
 }
@@ -89,6 +91,23 @@ jaeger_error_traces() { # epoch seconds
 relay_log_sample() { # event, since
   docker compose logs --no-color --since "$2" relay-1 relay-2 relay-3 2>/dev/null | grep "\"event\":\"$1\"" | head -1 | cut -c1-300 || true
 }
+
+# The operator page's tiles as "label = value", read from its HTML.
+operator_tiles() {
+  curl -sS --max-time 10 http://127.0.0.1:3002 2>/dev/null | node -e '
+    let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+      const re = /<div class="label">([^<]*)<\/div><div class="value">([^<]*)<\/div>/g;
+      const out = []; let m;
+      while ((m = re.exec(s))) out.push(`${m[1]} = ${m[2]}`);
+      console.log(out.length ? out.join("; ") : "(page not readable)");
+    });'
+}
+
+pg_rows() { # SQL → rows, indented, into the report
+  psql_q "$1" 2>&1 | sed 's/^/    /' | tee -a "$REPORT"
+}
+
+projector_counter() { psql_q "SELECT COALESCE((SELECT value FROM projector_counters WHERE name = '$1'), 0)"; }
 
 relay_log_count() { # event, since (docker logs --since accepts epoch seconds)
   docker compose logs --no-color --since "$2" relay-1 relay-2 relay-3 2>/dev/null | grep -c "\"event\":\"$1\"" || true
@@ -122,12 +141,51 @@ for r in $ROUNDS; do
        say "  outbox unsent at the end of the outage: $(psql_q "SELECT COUNT(*) FROM outbox WHERE sent_at IS NULL")"
        say "  API outcomes during the outage (rate/s): created $(prom_value "sum(rate(ledger_transfer_requests_total{outcome=\"created\",replayed=\"false\"}[1m]))"), retryable $(prom_value "sum(rate(ledger_transfer_requests_total{outcome=\"retryable\"}[1m])) or vector(0)")"
        FIX="docker compose start redpanda" ;;
+    4) say "  broken: docker compose stop projector; watching ${HOLD_S}s"
+       DUP0=$(projector_counter duplicate)
+       say "  projector's last log lines:"
+       docker compose logs --no-color --tail 3 projector 2>/dev/null | cut -c1-200 | sed 's/^/    /' | tee -a "$REPORT" || true
+       watch_signals "$HOLD_S" "$T0"
+       say "  Kafka lag (messages not consumed) at the end: $(prom_value 'sum(ledger_projector_kafka_lag_messages)')"
+       say "  projection lag (entries) at the end: $(prom_value 'ledger_projection_lag_entries')"
+       say "  outbox unsent at the end: $(psql_q "SELECT COUNT(*) FROM outbox WHERE sent_at IS NULL")"
+       say "  events published per second (all relays, 1m): $(prom_value 'sum(rate(relay_events_published_total[1m]))')"
+       say "  operator page: $(operator_tiles)"
+       FIX="docker compose start projector" ;;
+    5) say "  broken: an open transaction holds a row lock on one load account; watching ${HOLD_S}s"
+       LOADLINE0=$(docker logs --tail 20 ledger-gameday-load 2>&1 | grep 'sent ' | tail -1)
+       watch_signals "$HOLD_S" "$T0"
+       say "  load progress at the break: ${LOADLINE0#*: }"
+       say "  load progress now:          $(docker logs --tail 20 ledger-gameday-load 2>&1 | grep 'sent ' | tail -1 | sed 's/^[^:]*: //')"
+       say "  API outcomes (rate/s, 1m): created $(prom_value 'sum(rate(ledger_transfer_requests_total{outcome="created",replayed="false"}[1m])) or vector(0)'), retryable $(prom_value 'sum(rate(ledger_transfer_requests_total{outcome="retryable"}[1m])) or vector(0)')"
+       say "  POST /transfers p50 / p99 (1m): $(prom_value 'histogram_quantile(0.5, sum by (le) (rate(http_request_duration_seconds_bucket{route="/transfers"}[1m])))') / $(prom_value 'histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{route="/transfers"}[1m])))') s"
+       say "  DB pool during the round, max waiting / max total: $(prom_value "max_over_time(db_pool_connections{state=\"waiting\"}[$(since "$T0")s:5s])") / $(prom_value "max_over_time(db_pool_connections{state=\"total\"}[$(since "$T0")s:5s])")"
+       say "  5xx by route (rate/s, 1m): $(prom_value 'sum(rate(http_request_duration_seconds_count{status_code=~"5.."}[1m])) or vector(0)')"
+       say "  pg_stat_activity in ledger (state | wait type | application | sessions | longest transaction):"
+       pg_rows "SELECT COALESCE(state,'-') || ' | ' || COALESCE(wait_event_type,'-') || ' | ' || application_name || ' | ' || COUNT(*) || ' | ' || COALESCE(date_trunc('second', MAX(now() - xact_start))::text, '-')
+                FROM pg_stat_activity WHERE datname = 'ledger' AND pid <> pg_backend_pid() GROUP BY state, wait_event_type, application_name ORDER BY 1"
+       say "  sessions blocked by another session: $(psql_q "SELECT COUNT(*) FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid)) > 0")"
+       say "  the blocker (pid | application | state | open for | query):"
+       pg_rows "SELECT pid || ' | ' || application_name || ' | ' || state || ' | ' || date_trunc('second', now() - xact_start) || ' | ' || left(query, 80)
+                FROM pg_stat_activity WHERE datname = 'ledger' AND state = 'idle in transaction' AND now() - xact_start > interval '10 seconds'"
+       say "  postgres log, statement timeouts since the break: $(docker compose logs --no-color --since "$T0" postgres 2>/dev/null | grep -c 'statement timeout' || true)"
+       say "  example: $(docker compose logs --no-color --since "$T0" postgres 2>/dev/null | grep -m1 'statement timeout' | cut -c1-250 || true)"
+       say "  api log lines since the break: $(docker compose logs --no-color --since "$T0" api 2>/dev/null | wc -l)"
+       say "  Jaeger, API traces with an error span since the break: $(jaeger_error_traces "$T0" ledger-api)"
+       say "  operator page: $(operator_tiles)"
+       FIX="docker compose exec -T postgres psql -U postgres -d ledger -tAc \"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'ledger' AND state = 'idle in transaction' AND now() - xact_start > interval '10 seconds'\"" ;;
+    6) say "  broken: docker compose stop monitor; watching ${HOLD_S}s"
+       watch_signals "$HOLD_S" "$T0"
+       say "  ledger_* series Prometheus has now: $(prom_value 'count({__name__=~"ledger_.*"}) or vector(0)')"
+       say "  monitor_source_up series now: $(prom_value 'count(monitor_source_up) or vector(0)')"
+       say "  operator page: $(operator_tiles)"
+       FIX="docker compose start monitor" ;;
   esac
-  case $r in 1|2) svc=relay-2 ;; 3) svc=redpanda ;; esac
+  case $r in 1|2) svc=relay-2 ;; 3) svc=redpanda ;; 4) svc=projector ;; 5) svc=postgres ;; 6) svc=monitor ;; esac
   say "  docker compose ps -a $svc: $(docker compose ps -a --format '{{.Status}}' "$svc" 2>/dev/null)"
   say "  fix: $FIX"
   F0=$(date +%s)
-  $FIX >/dev/null 2>&1
+  eval "$FIX" >/dev/null 2>&1
   watch_signals 30 "$F0"
   if $G wait-green 300 > "$OUT/round-$r-green.txt" 2>&1; then
     say "  green again $(since "$F0")s after the fix"
@@ -139,8 +197,16 @@ for r in $ROUNDS; do
     say "  relay-2 after unpause: session_error $(relay_log_count session_error "$F0"), session_lost $(relay_log_count session_lost "$F0"), session_open $(relay_log_count session_open "$F0")"
     say "  example: $(relay_log_sample session_lost "$F0")"
   fi
+  if [ "$r" = 4 ]; then
+    say "  projector duplicates counted while catching up: $(( $(projector_counter duplicate) - DUP0 ))"
+    say "  projector log after start:"
+    docker compose logs --no-color --since "$F0" projector 2>/dev/null | head -5 | cut -c1-200 | sed 's/^/    /' | tee -a "$REPORT" || true
+  fi
+  if [ "$r" = 5 ]; then
+    say "  load progress after green: $(docker logs --tail 20 ledger-gameday-load 2>&1 | grep 'sent ' | tail -1 | sed 's/^[^:]*: //')"
+  fi
   if [ "$r" = 3 ]; then say "  Jaeger, relay traces with an error span since the break: $(jaeger_error_traces "$T0")"; fi
-  if [ "$r" != 1 ]; then
+  if [ "$r" = 2 ] || [ "$r" = 3 ]; then
     say "  gameday.sh slowest:"; $G slowest | tail -n +2 | tee -a "$REPORT"
     id=$($G slowest 1 | grep -o '/trace/[0-9a-f]*' | head -1 | cut -d/ -f3)
     if [ -n "$id" ]; then
