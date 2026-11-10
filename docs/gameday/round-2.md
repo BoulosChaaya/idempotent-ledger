@@ -47,19 +47,19 @@ docker compose ps -a relay-2
 
 **Who cut it off?** Postgres did, and it says so:
 ```bash
-docker compose logs --since 5m postgres | grep 'idle-session'
+docker compose logs --since "$(./scripts/gameday/gameday.sh since)" postgres | grep 'idle-session'
 ```
 **Expected:** one line saying `FATAL:  terminating connection due to idle-session timeout`, about 15 s after the break. That's relay-2's session.
 
 **What did relay-2 say?**
 ```bash
-docker compose logs --since 3m relay-2
+docker compose logs --since "$(./scripts/gameday/gameday.sh since)" relay-2
 ```
 **Expected:** nothing from the last few minutes. A frozen process doesn't log, and that silence is itself the clue.
 
 **Who took over?**
 ```bash
-docker compose logs --since 3m relay-1 relay-3 | grep '"event":"ownership"'
+docker compose logs --since "$(./scripts/gameday/gameday.sh since)" relay-1 relay-3 | grep '"event":"ownership"'
 ```
 **Expected:** one line each, `"live":2,"target":6`, 16–17 s after the break.
 
@@ -80,8 +80,8 @@ The gap is the event waiting in relay-2's frozen partition until relay-1 or rela
 docker compose unpause relay-2
 ```
 **Expected, within a few seconds:**
-- relay-2 wakes up, and its next query hits the session Postgres closed. In its logs (`docker compose logs --since 1m relay-2`), three lines in this order:
-  - `"event":"session_lost","error":"terminating connection due to idle-session timeout","owned":[…]`. It finds out only now, and the error is the same timeout Postgres logged.
+- relay-2 wakes up, and its next query hits the session Postgres closed. In its logs (`docker compose logs --since "$(./scripts/gameday/gameday.sh since)" relay-2`), three lines in this order:
+  - `"event":"session_lost"` with `"owned":[…]`: it finds out only now. The `error` is either the same timeout Postgres logged (`terminating connection due to idle-session timeout`) or `Client has encountered a connection error and is not queryable`, sometimes after a `session_error` line. Which one depends on whether the closed connection is noticed by a query or by the client first. Both mean the same thing.
   - `session_open`: a new connection.
   - `ownership` with `"live":3,"target":4`.
 - For 2–3 seconds while it rejoins, **Partitions owned** can read below 12 (`8` and `10` in two CI runs). relay-1 and relay-3 give back 2 each as soon as they see 3 members, a moment before relay-2 takes them. Then it's 12 again, with three lines at 4 in **Partitions owned per relay**. That's too short for PartitionsUnowned, which needs 30 s.
@@ -94,7 +94,7 @@ docker compose unpause relay-2
 ```bash
 ./scripts/gameday/gameday.sh wait-green
 ```
-**Expected:** `GREEN`, and `round 2: green again, …s after the break`.
+**Expected:** `GREEN`.
 
 ## 7. Note
 

@@ -63,7 +63,7 @@ docker compose exec postgres psql -U postgres -d ledger -c "SELECT pid, pg_block
 
 **What Postgres logged:**
 ```bash
-docker compose logs --since 30m postgres | grep -c 'statement timeout'
+docker compose logs --since "$(./scripts/gameday/gameday.sh since)" postgres | grep -c 'statement timeout'
 ```
 **Expected:** a count that grows each time you run it (158 after 2 minutes in CI). Each one is a line `ERROR:  canceling statement due to statement timeout`: a transfer the API gave up on after 5 s.
 
