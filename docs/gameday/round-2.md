@@ -81,7 +81,7 @@ docker compose unpause relay-2
 ```
 **Expected, within a few seconds:**
 - relay-2 wakes up, and its next query hits the session Postgres closed. In its logs (`docker compose logs --since "$(./scripts/gameday/gameday.sh since)" relay-2`), three lines in this order:
-  - `"event":"session_lost","error":"terminating connection due to idle-session timeout","owned":[…]`. It finds out only now, and the error is the same timeout Postgres logged.
+  - `"event":"session_lost"` with `"owned":[…]`: it finds out only now. The `error` is either the same timeout Postgres logged (`terminating connection due to idle-session timeout`) or `Client has encountered a connection error and is not queryable`, sometimes after a `session_error` line. Which one depends on whether the closed connection is noticed by a query or by the client first. Both mean the same thing.
   - `session_open`: a new connection.
   - `ownership` with `"live":3,"target":4`.
 - For 2–3 seconds while it rejoins, **Partitions owned** can read below 12 (`8` and `10` in two CI runs). relay-1 and relay-3 give back 2 each as soon as they see 3 members, a moment before relay-2 takes them. Then it's 12 again, with three lines at 4 in **Partitions owned per relay**. That's too short for PartitionsUnowned, which needs 30 s.

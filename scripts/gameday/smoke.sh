@@ -192,6 +192,11 @@ for r in $ROUNDS; do
     sleep 6   # one watcher interval, so the round's watcher records its line before the next break
   else
     say "  NOT green 300s after the fix:"; tail -12 "$OUT/round-$r-green.txt" | tee -a "$REPORT"
+    # Evidence before the job tears the stack down: every service's log in
+    # the run folder (uploaded), and the monitor's last lines in the CI log.
+    docker compose logs --no-color --timestamps > "$OUT/services.log" 2>&1 || true
+    say "  monitor, last 40 log lines:"
+    docker compose logs --no-color --tail 40 monitor 2>&1 | cut -c1-250 | tee -a "$REPORT" || true
     exit 1
   fi
   if [ "$r" = 2 ]; then
