@@ -128,6 +128,43 @@ describe('monitor Kafka reader isolation', () => {
       await reader.close();
     }
   }, 30_000);
+
+  it('replaces a child that stops answering: the read times out and the child is killed', async () => {
+    const events: string[] = [];
+    const reader = new KafkaLagReader({
+      workerPath,
+      env: { ...process.env, KAFKA_BROKERS: '127.0.0.1:1', KAFKA_WORKER_TEST_HANG: '1' },
+      log: (event, fields) => events.push(`${event}:${String(fields?.reason ?? fields?.signal ?? '')}`),
+    });
+    try {
+      await expect(reader.read(1_000)).rejects.toThrow('timed out');
+      await expect.poll(() => reader.restarts, { timeout: 5_000 }).toBe(1);
+      expect(events).toContain('kafka_worker_recycled:timeout');
+      expect(events).toContain('kafka_worker_exited:SIGKILL');
+    } finally {
+      await reader.close();
+    }
+  }, 30_000);
+
+  it('replaces a child after repeated Kafka errors, so a stuck client gets a fresh start', async () => {
+    const events: string[] = [];
+    const reader = new KafkaLagReader({
+      workerPath,
+      // Kafka unreachable: every read is a Kafka error from a live child.
+      env: { ...process.env, KAFKA_BROKERS: '127.0.0.1:1' },
+      log: (event, fields) => events.push(`${event}:${String(fields?.reason ?? '')}`),
+      recycleAfter: 2,
+    });
+    try {
+      await expect(reader.read(10_000)).rejects.toThrow();
+      expect(reader.restarts).toBe(0); // one error: keep the child
+      await expect(reader.read(10_000)).rejects.toThrow();
+      await expect.poll(() => reader.restarts, { timeout: 5_000 }).toBe(1);
+      expect(events).toContain('kafka_worker_recycled:kafka_errors');
+    } finally {
+      await reader.close();
+    }
+  }, 60_000);
 });
 
 describe.skipIf(!brokers)('monitor Kafka lag', () => {
