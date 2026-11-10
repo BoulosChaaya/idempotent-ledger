@@ -7,7 +7,7 @@
 #   ./scripts/gameday/gameday.sh up          fresh stack, everything observed, light steady load
 #   ./scripts/gameday/gameday.sh status      the green check: is everything healthy right now?
 #   ./scripts/gameday/gameday.sh wait-green  status every 5 s until green (default up to 300 s)
-#   ./scripts/gameday/gameday.sh break N     break round N (1, 2 or 3); only from green
+#   ./scripts/gameday/gameday.sh break N     break round N (1 to 6); only from green
 #   ./scripts/gameday/gameday.sh slowest     links to the traced transfers whose events waited longest
 #   ./scripts/gameday/gameday.sh note "..."  save a line in this game's notes
 #   ./scripts/gameday/gameday.sh end         stop the load, audit everything, print what to send
@@ -110,6 +110,14 @@ green_check() {
   if [ "$lag" != "?" ] && (( lag < 1000 )); then echo "  ok   projection lag: $lag entries"
   else echo "  NO   projection lag: $lag entries (want under 1000, the alert's line)"; bad=$((bad+1)); fi
 
+  # A transaction left open holds its row locks for as long as it stays open
+  # (round 5). The API's own transactions last milliseconds.
+  local longest
+  longest=$(psql_q "SELECT COALESCE(EXTRACT(EPOCH FROM max(now() - xact_start))::int, 0) FROM pg_stat_activity
+                    WHERE datname = 'ledger' AND xact_start IS NOT NULL AND pid <> pg_backend_pid()" 2>/dev/null || echo "?")
+  if [ "$longest" != "?" ] && (( longest < 10 )); then echo "  ok   longest open transaction: ${longest}s"
+  else echo "  NO   longest open transaction: ${longest}s (want under 10s)"; bad=$((bad+1)); fi
+
   local alerts
   alerts=$(firing_alerts)
   if [ -z "$alerts" ]; then echo "  ok   firing alerts: none"
@@ -180,7 +188,7 @@ case "$CMD" in
 
   break)
     n=${2:-}
-    case "$n" in 1|2|3) ;; *) echo "Usage: gameday.sh break 1|2|3"; exit 1 ;; esac
+    case "$n" in 1|2|3|4|5|6) ;; *) echo "Usage: gameday.sh break 1..6"; exit 1 ;; esac
     if [ -n "${ROUND:-}" ]; then
       echo "Round $ROUND is still open: fix it and get to green first (gameday.sh status)."; exit 1
     fi
@@ -190,6 +198,15 @@ case "$CMD" in
       1) docker compose kill relay-2 >/dev/null 2>&1 ;;
       2) docker compose pause relay-2 >/dev/null 2>&1 ;;
       3) docker compose stop redpanda >/dev/null 2>&1 ;;
+      4) docker compose stop projector >/dev/null 2>&1 ;;
+      5) # A session that opens a transaction, locks one of the accounts the
+         # load uses, and is then left open: someone's console, a script that
+         # never committed. Plain psql, connected as an admin would be.
+         acct=$(psql_q "SELECT to_account FROM transfers WHERE idempotency_key = '${RUN_ID}-fund-0'")
+         [ -n "$acct" ] || { echo "Couldn't find this game's accounts."; exit 1; }
+         docker compose exec -d -T postgres sh -c \
+           "(echo 'BEGIN; SELECT id FROM accounts WHERE id = $acct FOR UPDATE;'; sleep 7200) | psql -U postgres -d ledger -q" ;;
+      6) docker compose stop monitor >/dev/null 2>&1 ;;
     esac
     ROUND=$n; ROUND_T0=$(date +%s); save_state
     record "round $n: broken"

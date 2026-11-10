@@ -16,7 +16,7 @@ concurrency:
 jobs:
   stack:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 55
     steps:
       # Pinned to a commit SHA, not a tag: tags can be moved to other code.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -88,9 +88,9 @@ jobs:
       - name: Load test smoke (k6, 2 short open-model steps, then the audit)
         run: RATES="20 40" STEP_S=10 WARMUP_S=5 ./scripts/perf/run.sh
 
-      # Plays game day rounds 1-3 unattended and records when each signal
+      # Plays game day rounds 1-6 unattended and records when each signal
       # appeared, which is what docs/gameday/ tells the player to expect.
-      - name: Game day smoke (rounds 1-3, each fault held 120 s)
+      - name: Game day smoke (rounds 1-6, each fault held 120 s)
         run: ./scripts/gameday/smoke.sh
 
       - name: Upload chaos evidence
