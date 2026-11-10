@@ -5,11 +5,20 @@ import type { KafkaPartitionLag, WorkerReply, WorkerRequest } from './kafka-work
 // exists). A bulkhead: the child can crash, hang or be killed, and the monitor
 // keeps serving every other metric. Each crash is counted, logged and
 // followed by a new child after a backoff.
+//
+// A child that stays alive but stops working is replaced too (decision 0011):
+// a read that times out kills it at once (a hung request means the child
+// can't be trusted with the next one), and so do RECYCLE_AFTER failed reads
+// in a row (its Kafka client may never recover on its own; a fresh child
+// connects from scratch). Found by the game day smoke: after a Redpanda
+// restart, one run's Kafka source stayed down for 300 s while everything
+// else had recovered.
 
 export interface KafkaLagReaderOptions {
   workerPath: string; // dist/monitor/kafka-worker.js, or the .ts file in tests
   env: NodeJS.ProcessEnv;
   log?: (event: string, fields?: Record<string, unknown>) => void;
+  recycleAfter?: number; // failed reads in a row before the child is replaced (default 3)
 }
 
 export class KafkaLagReader {
@@ -20,10 +29,14 @@ export class KafkaLagReader {
   private failures = 0;
   private notBefore = 0; // no new child before this time (backoff after crashes)
   private closed = false;
+  private failedReads = 0; // Kafka errors in a row from the current child
+  private recycled: ChildProcess | null = null; // the child recycle() killed, if any
+  private readonly recycleAfter: number;
   private readonly log: (event: string, fields?: Record<string, unknown>) => void;
 
   constructor(private readonly opts: KafkaLagReaderOptions) {
     this.log = opts.log ?? (() => undefined);
+    this.recycleAfter = opts.recycleAfter ?? 3;
   }
 
   // Resolves with the lag, or rejects (child down, backing off, timed out,
@@ -36,6 +49,7 @@ export class KafkaLagReader {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`kafka worker timed out after ${timeoutMs} ms`));
+        this.recycle(child, 'timeout');
       }, timeoutMs);
       this.pending.set(id, {
         resolve: (r) => {
@@ -49,9 +63,25 @@ export class KafkaLagReader {
       });
       child.send({ id, kind: 'lag' } satisfies WorkerRequest);
     });
-    if (!reply.ok) throw new Error(reply.error);
+    if (!reply.ok) {
+      if (++this.failedReads >= this.recycleAfter) this.recycle(child, 'kafka_errors');
+      throw new Error(reply.error);
+    }
     this.failures = 0;
+    this.failedReads = 0;
     return reply.lag;
+  }
+
+  // Kills a child that is alive but not working. Its exit handler counts it
+  // and a new child starts 1 s later. That can't become a fork loop: it takes
+  // a timed-out read or 3 failed ones to get here, and reads come once per
+  // scrape.
+  private recycle(child: ChildProcess, reason: 'timeout' | 'kafka_errors'): void {
+    if (this.child !== child || child.exitCode !== null || child.signalCode !== null) return;
+    this.log('kafka_worker_recycled', { reason, failedReads: this.failedReads });
+    this.failedReads = 0;
+    this.recycled = child;
+    child.kill('SIGKILL');
   }
 
   // Test seam: asks the child to die by SIGSEGV (only obeyed when the env
@@ -95,10 +125,20 @@ export class KafkaLagReader {
       }
       if (this.closed) return;
       this.restarts++;
-      this.failures++;
-      // 1 s, 2 s, 4 s … capped at 30 s: a child that crashes on every request
-      // can't turn into a fork loop.
-      const wait = Math.min(30_000, 1_000 * 2 ** (this.failures - 1));
+      let wait: number;
+      if (this.recycled === child) {
+        // Killed by recycle(): at most one per scrape already (a timed-out read,
+        // or 3 failed ones), so no growing backoff. Otherwise, after a long
+        // Kafka outage, the source would stay down for up to 30 s after the
+        // broker was back.
+        this.recycled = null;
+        wait = 1_000;
+      } else {
+        this.failures++;
+        // 1 s, 2 s, 4 s … capped at 30 s: a child that crashes on every request
+        // can't turn into a fork loop.
+        wait = Math.min(30_000, 1_000 * 2 ** (this.failures - 1));
+      }
       this.notBefore = Date.now() + wait;
       this.log('kafka_worker_exited', { code, signal, restartInMs: wait });
     });

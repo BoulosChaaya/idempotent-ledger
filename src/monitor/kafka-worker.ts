@@ -87,6 +87,9 @@ async function main(): Promise<void> {
       if (process.env.KAFKA_WORKER_ALLOW_CRASH === '1') process.kill(process.pid, 'SIGSEGV');
       return;
     }
+    // Test seam: a child that is alive but never answers, the way a stuck
+    // client would look. Ignored unless the parent set the env flag.
+    if (process.env.KAFKA_WORKER_TEST_HANG === '1') return;
     ensureConnected()
       .then(() => readKafkaLag(admin, topic, groupId))
       .then(
