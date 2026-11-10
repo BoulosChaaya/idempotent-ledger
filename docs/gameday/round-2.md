@@ -11,7 +11,7 @@
 ```bash
 ./scripts/gameday/gameday.sh status
 ```
-**Expected:** six `ok` lines, then `GREEN`.
+**Expected:** seven `ok` lines, then `GREEN`.
 
 ## 2. Break
 

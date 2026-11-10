@@ -13,7 +13,7 @@
 ```bash
 ./scripts/gameday/gameday.sh status
 ```
-**Expected:** six `ok` lines, then `GREEN`.
+**Expected:** seven `ok` lines, then `GREEN`.
 
 ## 2. Break
 
@@ -37,7 +37,7 @@ In the order it happens:
 | 10–15 s | Grafana → Relays and projector → **Relay trouble** | `publish failures` appear for each relay. A send gives up after the producer's 10 s timeout, then the relay waits (up to 5 s) and tries the same rows again. |
 | 15–30 s | Alerts tab | **TargetDown** for `redpanda:9644` and **MonitorSourceDown** for `kafka` turn **Firing** (18–21 s and 21–29 s in two CI runs). |
 | ~60–70 s | Alerts tab | **OutboxStalled**: Pending once the oldest row passes 30 s, then Firing 30 s later. |
-| ~95–100 s | Alerts tab | **ProjectionLagging**: Pending once the lag passes 1,000 entries (about 25 s in), then Firing after a minute above it. |
+| ~90–100 s | Alerts tab | **ProjectionLagging**: Pending once the lag passes 1,000 entries (about 25 s in), then Firing after a minute above it. |
 | throughout | Operator page **Write → projected p95** | `idle`: nothing is being projected, so there's nothing to measure. |
 
 **What you won't see:** TransfersRetryable (the API never sheds a request), PartitionsUnowned (the relays are alive and own their partitions, they just can't deliver), or any change in **Ledger sum**.
@@ -124,4 +124,4 @@ docker compose start redpanda
 
 ---
 
-That was the last round in this guide. Go to [After the game](README.md#after-the-game) and run `end`.
+That was the last round of game 1. Go to [After the game](README.md#after-the-game) and run `end`. Rounds 4–6 are game 2, which starts with a fresh `up`.
