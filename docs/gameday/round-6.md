@@ -29,7 +29,7 @@
 | ~5 s | **Operator page** | Ledger sum, Outbox unsent, Oldest unsent, Partitions owned, Kafka lag and Projection lag all say **`no data`**. Write → projected p95 still shows a number (43 ms in CI), because it comes from the projector, which is still running. The Balances table still works: it reads the API, not the monitor. |
 | ~5 s | Grafana → **Correctness** and **Pipeline** rows | The monitor's panels go empty: Ledger sum, Max owners, New balance mismatches, Partitions owned, Relays live, Outbox, Oldest unsent, Projection lag, Kafka lag. **Monitor sources** goes empty too: the panel that reports the monitor's health is itself drawn from the monitor. |
 | ~5 s | Grafana → **API** and **Relays and projector** rows | Unchanged. Transfers are created, relays publish, and the projector applies, all at normal rates. |
-| ~25 s | Alerts tab | **TargetDown** for `monitor:9464` turns **Firing** (25 s in CI). It's the only alert. |
+| 15–30 s | Alerts tab | **TargetDown** for `monitor:9464` turns **Firing** (25 s and 17 s in two CI runs). It's the only alert. |
 
 **The important part is what can no longer fire.** These alerts are all written against the monitor's metrics:
 - the whole correctness group: LedgerSumNotZero, PartitionOwnedTwice and ProjectionBalanceMismatch

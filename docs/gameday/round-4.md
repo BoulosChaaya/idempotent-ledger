@@ -33,7 +33,7 @@ In the order it happens (times from CI):
 | from 0 s | Operator page **Balances** | Accounts change from `in sync` to `N behind`, and the numbers grow. |
 | ~5 s | Operator page **Write → projected p95** | `no data`. That number comes from the projector, which isn't running. |
 | ~5 s | Grafana → Processes → **Scrape targets up** | `projector projector:9464` drops to 0. |
-| ~18 s | Alerts tab | **TargetDown** for `projector:9464` turns **Firing** (18 s in CI). |
+| 15–25 s | Alerts tab | **TargetDown** for `projector:9464` turns **Firing** (18 s and 24 s in two CI runs). |
 | ~90 s | Alerts tab | **ProjectionLagging** turns **Firing** (89 s in CI). The lag passed 1,000 entries at about 25 s, and the rule waits a minute above it. |
 
 **What you won't see:** OutboxStalled or anything about the relays. The relays only need Redpanda, not the projector: Redpanda separates them.

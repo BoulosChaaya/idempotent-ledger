@@ -40,7 +40,11 @@ Every command runs from `~/Downloads/idempotent-ledger`. Every expected time bel
 | Alerts | None firing. |
 | Load | The load generator is still running. |
 
-The last line is `GREEN` or `NOT GREEN`. When a round's break is healed, the first `GREEN` also records how many seconds recovery took.
+The last line is `GREEN` or `NOT GREEN`.
+
+**Round timing is recorded for you.** After `break`, the script runs the green check in the background every 5 s. It writes two lines to the game's `rounds.txt`: when the system first went NOT green (and which check failed first), and when it turned green again. Those are the system's own times, so it doesn't matter when you run `status` yourself.
+
+**Logs since the break.** `./scripts/gameday/gameday.sh since` prints the last break's time. The rounds' log commands use it, as `docker compose logs --since "$(./scripts/gameday/gameday.sh since)" …`, so they show exactly what happened from the break on, however long you take to reach that step.
 
 ## Where to look: four browser tabs
 
@@ -77,7 +81,7 @@ Grafana refreshes every 5 s and shows the last 15 minutes. Leave it like that.
 3. **Look.** The round lists what to watch, in the order it will happen, with times.
 4. **Dig.** Confirm the cause in the logs or a trace. The round gives the commands and what they print.
 5. **Fix.** The round gives one command.
-6. **Green again.** Run `wait-green`. It records how long recovery took.
+6. **Green again.** Run `wait-green`. It closes the round. Its timing is already recorded.
 7. **Note.** Two `note` lines: what told you first, and what you'd want next time.
 
 ## Before the game

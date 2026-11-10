@@ -46,7 +46,7 @@ In the order it happens:
 
 **What are the relays saying?**
 ```bash
-docker compose logs --since 3m relay-1 | grep '"event":"publish_failed"' | tail -3
+docker compose logs --since "$(./scripts/gameday/gameday.sh since)" relay-1 | grep '"event":"publish_failed"' | tail -3
 ```
 **Expected:** lines like
 ```
@@ -56,7 +56,7 @@ docker compose logs --since 3m relay-1 | grep '"event":"publish_failed"' | tail 
 
 **What is the projector doing?**
 ```bash
-docker compose logs --since 3m projector | tail -5
+docker compose logs --since "$(./scripts/gameday/gameday.sh since)" projector | tail -5
 ```
 **Expected:** the projector is still running, but its log is flooded. Instead of one JSON line per event like the relays, you'll see blocks spread over several lines, each starting with `{`. These come from the Kafka client library's built-in logger, reporting that it can't reach the broker. The first ones look like this:
 ```
@@ -111,7 +111,7 @@ docker compose start redpanda
 ```bash
 ./scripts/gameday/gameday.sh wait-green
 ```
-**Expected:** `GREEN`, and `round 3: green again, …s after the break` (outage plus catch-up).
+**Expected:** `GREEN`.
 
 ## 7. Note
 

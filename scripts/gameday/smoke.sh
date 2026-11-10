@@ -189,6 +189,7 @@ for r in $ROUNDS; do
   watch_signals 30 "$F0"
   if $G wait-green 300 > "$OUT/round-$r-green.txt" 2>&1; then
     say "  green again $(since "$F0")s after the fix"
+    sleep 6   # one watcher interval, so the round's watcher records its line before the next break
   else
     say "  NOT green 300s after the fix:"; tail -12 "$OUT/round-$r-green.txt" | tee -a "$REPORT"
     exit 1
@@ -222,6 +223,13 @@ for r in $ROUNDS; do
     fi
   fi
 done
+
+say ""
+say "== rounds.txt, written by the round watchers"
+cat "$OUT/rounds.txt" | tee -a "$REPORT"
+n_rounds=$(wc -w <<< "$ROUNDS"); n_green=$(grep -c ': green again, ' "$OUT/rounds.txt" || true)
+if [ "$n_green" != "$n_rounds" ]; then say "FAILED: $n_green 'green again' lines for $n_rounds rounds"; exit 1; fi
+say "  since: $($G since); relay ownership lines from it: $(docker compose logs --no-color --since "$($G since)" relay-1 relay-2 relay-3 2>/dev/null | grep -c '"event":"ownership"' || true)"
 
 say ""
 rc=0; $G end || rc=$?

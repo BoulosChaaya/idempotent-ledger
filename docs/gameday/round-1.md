@@ -61,9 +61,9 @@ docker compose logs --tail 3 relay-2
 
 **Who took its partitions?**
 ```bash
-docker compose logs --since 5m relay-1 relay-3 | grep '"event":"ownership"'
+docker compose logs --since "$(./scripts/gameday/gameday.sh since)" relay-1 relay-3 | grep '"event":"ownership"'
 ```
-**Expected:** one line from each of relay-1 and relay-3 with `"live":2,"target":6`, each owning 6 partitions. Together they cover 0 to 11, and no number appears in both. (There are also lines from game start with `"live":3,"target":4`.)
+**Expected:** one line from each of relay-1 and relay-3 with `"live":2,"target":6`, each owning 6 partitions. Together they cover 0 to 11, and no number appears in both.
 
 ## 5. Fix
 
@@ -82,7 +82,7 @@ docker compose start relay-2
 ```bash
 ./scripts/gameday/gameday.sh wait-green
 ```
-**Expected:** `GREEN`, and a recorded line `round 1: green again, …s after the break`.
+**Expected:** `GREEN`.
 
 ## 7. Note
 

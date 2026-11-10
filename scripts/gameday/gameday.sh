@@ -8,6 +8,7 @@
 #   ./scripts/gameday/gameday.sh status      the green check: is everything healthy right now?
 #   ./scripts/gameday/gameday.sh wait-green  status every 5 s until green (default up to 300 s)
 #   ./scripts/gameday/gameday.sh break N     break round N (1 to 6); only from green
+#   ./scripts/gameday/gameday.sh since       the last break's time, for docker compose logs --since
 #   ./scripts/gameday/gameday.sh slowest     links to the traced transfers whose events waited longest
 #   ./scripts/gameday/gameday.sh note "..."  save a line in this game's notes
 #   ./scripts/gameday/gameday.sh end         stop the load, audit everything, print what to send
@@ -29,7 +30,7 @@ export TRACE_SAMPLE_RATIO=${TRACE_SAMPLE_RATIO:-0.2}
 
 if [ -f "$STATE" ]; then
   # shellcheck disable=SC1090
-  source "$STATE"   # GAME_RUN_ID, LOAD_T0, ROUND, ROUND_T0
+  source "$STATE"   # GAME_RUN_ID, LOAD_T0, ROUND, ROUND_T0, LAST_BREAK_T0
   export OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318
 fi
 
@@ -40,12 +41,12 @@ case "$CMD" in
       exit 1
     fi
     ;;
-  status|wait-green|break|slowest|note|end)
+  status|wait-green|break|since|slowest|note|end)
     if [ ! -f "$STATE" ]; then echo "No game running. Start one: ./scripts/gameday/gameday.sh up"; exit 1; fi
     export KEEP_RUN_ID=$GAME_RUN_ID
     ;;
   *)
-    sed -n '2,17p' scripts/gameday/gameday.sh | sed 's/^# \{0,1\}//'
+    sed -n '2,18p' scripts/gameday/gameday.sh | sed 's/^# \{0,1\}//'
     exit 0
     ;;
 esac
@@ -56,7 +57,8 @@ source scripts/chaos/lib.sh
 
 save_state() {
   mkdir -p gameday-runs
-  printf 'GAME_RUN_ID=%q\nLOAD_T0=%q\nROUND=%q\nROUND_T0=%q\n' "$RUN_ID" "$LOAD_T0" "${ROUND:-}" "${ROUND_T0:-}" > "$STATE"
+  printf 'GAME_RUN_ID=%q\nLOAD_T0=%q\nROUND=%q\nROUND_T0=%q\nLAST_BREAK_T0=%q\n' \
+    "$RUN_ID" "$LOAD_T0" "${ROUND:-}" "${ROUND_T0:-}" "${LAST_BREAK_T0:-}" > "$STATE"
 }
 
 ts() { date '+%H:%M:%S'; }
@@ -140,14 +142,34 @@ status_once() {
   echo "$head"
   if green_check; then
     echo "GREEN"
-    if [ -n "${ROUND:-}" ]; then
-      record "round $ROUND: green again, $(since "$ROUND_T0")s after the break"
-      ROUND=""; ROUND_T0=""; save_state
-    fi
+    # The round's timing is recorded by its watcher (watch_round), the
+    # moment the system turns green again; this only closes the round.
+    if [ -n "${ROUND:-}" ]; then ROUND=""; ROUND_T0=""; save_state; fi
     return 0
   fi
   echo "NOT GREEN"
   return 1
+}
+
+# Started in the background by `break`: runs the green check every 5 s and
+# records, in rounds.txt, when the system first turned NOT green and when it
+# turned green again. Those are the system's times, whatever time anyone
+# runs `status`. Stops at green, at `end`, at the next break, or after 3 h.
+watch_round() { # round, break time
+  local n=$1 t0=$2 seen_bad=0 out first
+  while :; do
+    [ -f "$STATE" ] || return 0
+    [ "$(sed -n 's/^LAST_BREAK_T0=//p' "$STATE")" = "$t0" ] || return 0
+    if out=$(green_check 2>/dev/null); then
+      if (( seen_bad )); then record "round $n: green again, $(since "$t0")s after the break"; return 0; fi
+    elif (( ! seen_bad )); then
+      seen_bad=1
+      first=$(grep -m1 '^  NO' <<< "$out" | sed 's/^  NO *//')
+      record "round $n: not green $(since "$t0")s after the break (first: $first)"
+    fi
+    (( $(since "$t0") < 10800 )) || return 0
+    sleep 5
+  done
 }
 
 # ---- commands ----------------------------------------------------------------
@@ -208,10 +230,16 @@ case "$CMD" in
            "(echo 'BEGIN; SELECT id FROM accounts WHERE id = $acct FOR UPDATE;'; sleep 7200) | psql -U postgres -d ledger -q" ;;
       6) docker compose stop monitor >/dev/null 2>&1 ;;
     esac
-    ROUND=$n; ROUND_T0=$(date +%s); save_state
+    ROUND=$n; ROUND_T0=$(date +%s); LAST_BREAK_T0=$ROUND_T0; save_state
     record "round $n: broken"
+    watch_round "$n" "$ROUND_T0" > /dev/null 2>&1 &
     echo
     echo "Round $n is broken. Go look: docs/gameday/round-$n.md, step 3."
+    ;;
+
+  since)
+    # RFC 3339 in UTC, which docker compose logs --since accepts.
+    date -u -d "@${LAST_BREAK_T0:-$LOAD_T0}" +%Y-%m-%dT%H:%M:%SZ
     ;;
 
   slowest)
