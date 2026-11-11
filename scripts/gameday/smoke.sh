@@ -141,6 +141,11 @@ for r in $ROUNDS; do
        say "  relay publish_failed log lines during the outage: $(relay_log_count publish_failed "$T0")"
        say "  example: $(relay_log_sample publish_failed "$T0")"
        say "  projector log lines during the outage: $(docker compose logs --no-color --since "$T0" projector 2>/dev/null | wc -l)"
+       # Fix 1: the Kafka client logs one JSON line per message, never the
+       # built-in logger's multi-line "{ message: '...', fac: ... }" blocks.
+       n_multiline=$(docker compose logs --no-color --no-log-prefix --since "$T0" relay-1 relay-2 relay-3 projector monitor 2>/dev/null | grep -c "^ *message: '" || true)
+       say "  Kafka client lines during the outage, one-line JSON / old multi-line blocks: $(docker compose logs --no-color --since "$T0" relay-1 relay-2 relay-3 projector monitor 2>/dev/null | grep -c '"event":"kafka_client"' || true) / $n_multiline"
+       if [ "$n_multiline" -gt 0 ]; then say "FAILED: the Kafka client still writes multi-line log blocks"; exit 1; fi
        say "  projector log, first 12 lines of the outage:"
        docker compose logs --no-color --since "$T0" projector 2>/dev/null | head -12 | cut -c1-200 | sed 's/^/    /' | tee -a "$REPORT" || true
        say "  outbox unsent at the end of the outage: $(psql_q "SELECT COUNT(*) FROM outbox WHERE sent_at IS NULL")"

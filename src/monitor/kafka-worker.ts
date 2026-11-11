@@ -13,6 +13,7 @@
 // directly with Node's built-in TypeScript type stripping.
 
 import { KafkaJS } from '@confluentinc/kafka-javascript';
+import { JsonKafkaLogger } from '../kafka/json-logger.js';
 
 export interface KafkaPartitionLag {
   partition: number;
@@ -68,6 +69,9 @@ async function main(): Promise<void> {
       connectionTimeout: 3_000,
       authenticationTimeout: 2_000,
       retry: { retries: 1, initialRetryTime: 300, maxRetryTime: 1_000 },
+      // One JSON line per client message, WARN and up, repeats limited (fix 1).
+      logger: new JsonKafkaLogger({ svc: 'monitor', part: 'kafka-worker' }),
+      logLevel: KafkaJS.logLevel.WARN,
     },
   });
   const admin = kafka.admin();

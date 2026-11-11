@@ -1,4 +1,5 @@
 import { KafkaJS } from '@confluentinc/kafka-javascript';
+import { JsonKafkaLogger } from '../kafka/json-logger.js';
 import { type Span, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
 import { contextFromTraceParent, currentTraceParent } from '../telemetry/propagation.js';
 
@@ -45,6 +46,9 @@ export class KafkaPublisher implements Publisher {
         connectionTimeout: 3_000,
         authenticationTimeout: 2_000, // no SASL here; the client bounds connect by the sum of both
         retry: { retries: 1, initialRetryTime: 300, maxRetryTime: 1_000 },
+        // One JSON line per client message, WARN and up, repeats limited (fix 1).
+        logger: new JsonKafkaLogger({ relay: opts.clientId }),
+        logLevel: KafkaJS.logLevel.WARN,
       },
     });
     this.producer = kafka.producer({
