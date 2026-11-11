@@ -20,6 +20,15 @@ export interface DbSnapshot {
   ledgerSum: bigint; // I1 live: sum of all balances, must be 0
   projectionLagEntries: bigint; // ledger entries not yet reflected in the projection
   projectorCounters: Record<string, bigint>; // durable totals (applied, duplicate, …)
+  activity: DbActivity;
+}
+
+// Other sessions' open transactions and lock waits (migration 0008).
+export interface DbActivity {
+  oldestTransactionSeconds: number; // 0 when no transaction is open
+  oldestApplication: string; // '' when none
+  oldestState: string; // '' when none
+  lockWaiters: number;
 }
 
 // One round trip per question, all read-only. Column-level grants for the
@@ -73,7 +82,17 @@ export async function readDb(db: pg.ClientBase | pg.Pool): Promise<DbSnapshot> {
     `SELECT name, value::text FROM projector_counters ORDER BY name`,
   );
 
+  // Through a SECURITY DEFINER function: the monitor can't read other
+  // sessions' transaction columns itself (migration 0008 says why).
+  const activity = await db.query<{
+    oldest_xact_seconds: number;
+    oldest_application: string | null;
+    oldest_state: string | null;
+    lock_waiters: number;
+  }>(`SELECT oldest_xact_seconds, oldest_application, oldest_state, lock_waiters FROM monitor_db_activity()`);
+
   const l = locks.rows[0]!;
+  const a = activity.rows[0]!;
   return {
     backlog: backlog.rows.map((r) => ({
       partition: r.partition,
@@ -86,5 +105,11 @@ export async function readDb(db: pg.ClientBase | pg.Pool): Promise<DbSnapshot> {
     ledgerSum: BigInt(sum.rows[0]!.ledger_sum),
     projectionLagEntries: BigInt(lag.rows[0]!.lag_entries),
     projectorCounters: Object.fromEntries(counters.rows.map((r) => [r.name, BigInt(r.value)])),
+    activity: {
+      oldestTransactionSeconds: Number(a.oldest_xact_seconds),
+      oldestApplication: a.oldest_application ?? '',
+      oldestState: a.oldest_state ?? '',
+      lockWaiters: a.lock_waiters,
+    },
   };
 }

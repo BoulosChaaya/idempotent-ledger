@@ -64,6 +64,28 @@ groups:
         annotations:
           summary: "{{ $value | humanize }} transfers/s answered 503 retryable"
 
+      # Game day 2, round 5 (fix 7): a transaction left open holds row locks,
+      # and transfers that need those rows wait, time out (lock_timeout 1 s)
+      # and are retried, so writes nearly stop. The API's own alerts see only
+      # the symptom, after a minute. This one names the holder: lock waits
+      # seen at some sample in the last 30 s, while a transaction has been
+      # open more than 10 s. max_over_time, because with a 1 s lock timeout a
+      # single 5 s sample can fall between two waits.
+      - alert: WritesBlockedByOpenTransaction
+        expr: max by (application_name, state) (ledger_db_oldest_transaction_seconds) > 10 and on() max_over_time(ledger_db_lock_waiters[30s]) > 0
+        for: 10s
+        labels: { severity: critical }
+        annotations:
+          summary: "Sessions are waiting on locks behind a transaction open {{ $value | humanizeDuration }} ({{ $labels.application_name }}, {{ $labels.state }})"
+
+      # A transaction open for minutes is wrong even with nobody waiting yet:
+      # it holds its locks and keeps vacuum from cleaning up behind it.
+      - alert: LongOpenTransaction
+        expr: max by (application_name, state) (ledger_db_oldest_transaction_seconds) > 120
+        labels: { severity: warning }
+        annotations:
+          summary: "A transaction has been open {{ $value | humanizeDuration }} ({{ $labels.application_name }}, {{ $labels.state }})"
+
   - name: targets
     rules:
       - alert: TargetDown

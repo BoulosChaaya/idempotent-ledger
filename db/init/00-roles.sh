@@ -41,6 +41,16 @@ CREATE ROLE ledger_monitor LOGIN PASSWORD :'monitor_pw';
 ALTER ROLE ledger_monitor SET default_transaction_read_only = on;
 ALTER ROLE ledger_monitor SET statement_timeout = '2s';
 ALTER ROLE ledger_monitor SET idle_session_timeout = '60s';
+-- Owns the one function that tells the monitor about OTHER sessions' open
+-- transactions and lock waits (migration 0008, decision 0011). Postgres
+-- hides those columns of pg_stat_activity from ordinary roles, so the
+-- function runs as this role, which can read them (pg_read_all_stats). It
+-- can't log in. The migrator is a member so the migration can create the
+-- function as this role; the monitor gets only EXECUTE on it, never the
+-- role itself, so it sees counts and ages, not other sessions' SQL.
+CREATE ROLE ledger_stats NOLOGIN;
+GRANT pg_read_all_stats TO ledger_stats;
+GRANT ledger_stats TO ledger_migrator;
 
 CREATE DATABASE ledger OWNER ledger_migrator;
 -- By default every role may connect to every database; close that.
@@ -54,4 +64,6 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname ledger <<'SQL'
 ALTER SCHEMA public OWNER TO ledger_migrator;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO ledger_app, ledger_relay, ledger_projector, ledger_monitor;
+-- So the migration can create the stats function owned by ledger_stats.
+GRANT USAGE, CREATE ON SCHEMA public TO ledger_stats;
 SQL

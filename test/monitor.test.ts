@@ -96,6 +96,43 @@ describe('ledger_monitor role limits', () => {
     expect(await sqlState(`SELECT balance FROM projected_accounts LIMIT 1`)).toBe('42501');
   });
 
+  it('sees another session\'s open transaction and lock waits, but not its SQL', async () => {
+    const { id } = await fundedCustomer(ledger, 100n);
+    // Someone else's transaction, left open holding a row lock (game day 2, round 5).
+    const holder = new pg.Client({ connectionString: process.env.DATABASE_URL, application_name: 'test-forgotten-tx' });
+    const waiter = new pg.Client({ connectionString: process.env.DATABASE_URL, application_name: 'test-waiter' });
+    await holder.connect();
+    await waiter.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT id FROM accounts WHERE id = $1 FOR UPDATE', [id]);
+      const waiting = waiter.query('SELECT id FROM accounts WHERE id = $1 FOR UPDATE', [id]).catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 1_200));
+
+      const { activity } = await readDb(monitor);
+      expect(activity.oldestApplication).toBe('test-forgotten-tx');
+      expect(activity.oldestState).toBe('idle in transaction');
+      expect(activity.oldestTransactionSeconds).toBeGreaterThanOrEqual(1);
+      expect(activity.lockWaiters).toBeGreaterThanOrEqual(1);
+
+      // The monitor itself still can't read other sessions' SQL or transaction times.
+      const { rows } = await monitor.query<{ query: string | null; xact_start: Date | null }>(
+        `SELECT query, xact_start FROM pg_stat_activity WHERE application_name = 'test-forgotten-tx'`,
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.query).not.toContain('FOR UPDATE');
+      expect(rows[0]!.xact_start).toBeNull();
+
+      await holder.query('ROLLBACK');
+      await waiting;
+    } finally {
+      await holder.end();
+      await waiter.end();
+    }
+    // And no transaction is reported once nothing is open (other tests' work is short).
+    await expect.poll(async () => (await readDb(monitor)).activity.lockWaiters, { timeout: 5_000 }).toBe(0);
+  }, 20_000);
+
   it("can't write, even where it can read", async () => {
     // 25006 = read_only_sql_transaction (the read-only check runs before the
     // privilege check); 42501 if that ever changes. Either way: refused.
