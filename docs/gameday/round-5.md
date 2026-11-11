@@ -33,7 +33,7 @@ Here is what happens, then what each tab shows (CI numbers).
 | Where | What you'll see (CI) |
 |---|---|
 | Grafana → API → **Transfers by outcome** | `created` falls to 0, and a **`retryable`** line appears at about 1.7/s. |
-| Grafana → API → **HTTP errors by route** | 5xx on `/transfers` at about 1.7/s. |
+| Grafana → API → **HTTP errors and client hang-ups by route** | 5xx on `/transfers` at about 1.7/s. |
 | Grafana → API → **POST /transfers latency** | p50 about 1.7 s, p99 about 2.5 s: requests are waiting for the lock timeout. |
 | Grafana → API → **DB pool** | `total` up to about 6, and none waiting for a connection. Connections are freed every second instead of held for 5. |
 | **Alerts tab** | **TransfersRetryable** Firing at about 68 s (its rule: over 1 retryable answer per second, averaged over a minute, held for 30 s). It's the only alert. |

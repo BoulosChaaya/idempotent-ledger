@@ -63,7 +63,7 @@ Open these once `up` finishes, and keep them open for the whole game.
 |---|---|
 | **Correctness: these must never change** | Ledger sum (I1), Max owners per partition (A8), New balance mismatches, Partitions owned, Relays live, Firing alerts |
 | **Pipeline: outbox → relays → Redpanda → projector** | Outbox unsent rows per partition, Oldest unsent row age, Partitions owned per relay, Transfer written → balance projected, Projection lag, Projector Kafka lag |
-| **API** | Transfers by outcome, POST /transfers latency, DB pool, HTTP errors by route |
+| **API** | Transfers by outcome, POST /transfers latency, DB pool, HTTP errors and client hang-ups by route |
 | **Relays and projector** | Events published per relay, Relay trouble, Projector events by result, Projector batch time |
 | **Processes** | Scrape targets up, Event loop lag, Resident memory, Monitor sources |
 
