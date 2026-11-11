@@ -39,6 +39,7 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "Only {{ $value }} of 12 outbox partitions have a live relay"
+          likely_causes: "TargetDown on a relay: it crashed or was stopped, and the others should take its partitions within seconds (game day 1, round 1). If none do, all relays may be down or unable to reach Postgres."
 
       # Outbox growing old: relays down, Redpanda down (F09), or relays stuck.
       - alert: OutboxStalled
@@ -47,6 +48,8 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "Oldest unpublished outbox row is {{ $value | humanizeDuration }} old"
+          # Symptom alerts name the alerts that point at their cause (decision 0016).
+          likely_causes: "TargetDown on redpanda:9644 or MonitorSourceDown(kafka): the broker is down, relays can't publish (game day 1, round 3). PartitionsUnowned: no relay owns some partitions. Relay logs: publish_failed."
 
       # Projector down or falling behind (F11, the F13 throughput gap).
       - alert: ProjectionLagging
@@ -55,6 +58,7 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "{{ $value }} ledger entries not yet projected"
+          likely_causes: "TargetDown on projector:9464: the projector is down, and Kafka lag climbs with the projection lag (game day 2, round 4). OutboxStalled, with Kafka lag 'no data': the broker is down, so nothing reaches the projector (game day 1, round 3)."
 
       # The API is shedding load with 503s (F12 pool exhausted, Postgres down).
       - alert: TransfersRetryable
@@ -63,6 +67,7 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "{{ $value | humanize }} transfers/s answered 503 retryable"
+          likely_causes: "WritesBlockedByOpenTransaction: a session holds a lock the transfers need (game day 2, round 5). DB pool panel full with requests waiting: the pool is exhausted (F12). MonitorSourceDown(postgres): Postgres is down or unreachable."
 
       # Game day 2, round 5 (fix 7): a transaction left open holds row locks,
       # and transfers that need those rows wait, time out (lock_timeout 1 s)
