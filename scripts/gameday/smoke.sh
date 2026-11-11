@@ -148,6 +148,11 @@ for r in $ROUNDS; do
        FIX="docker compose start redpanda" ;;
     4) say "  broken: docker compose stop projector; watching ${HOLD}s"
        DUP0=$(projector_counter duplicate)
+       # Fix 12: the break time is taken before the stop, so the projector's
+       # shutdown line falls inside --since "$(gameday.sh since)".
+       n_shutdown=$(docker compose logs --no-color --since "$($G since)" projector 2>/dev/null | grep -c '"event":"shutdown"' || true)
+       say "  projector shutdown line since the break: $n_shutdown"
+       if [ "$n_shutdown" -lt 1 ]; then say "FAILED: the projector's shutdown line is outside --since the break"; exit 1; fi
        say "  projector's last log lines:"
        docker compose logs --no-color --tail 3 projector 2>/dev/null | cut -c1-200 | sed 's/^/    /' | tee -a "$REPORT" || true
        watch_signals "$HOLD" "$T0"
