@@ -141,6 +141,21 @@ async function main(): Promise<void> {
   gauge('ledger_projector_counter', 'Durable projector totals from projector_counters (survive restarts)', ['name'], (g, s) => {
     for (const [name, value] of Object.entries(s.db?.projectorCounters ?? {})) g.set({ name }, Number(value));
   });
+  // One series: the oldest open transaction in the ledger database, labelled
+  // with who holds it. application_name is set by the client, so it's cut to
+  // 32 characters in the database function; one series keeps cardinality at 1.
+  gauge(
+    'ledger_db_oldest_transaction_seconds',
+    'Age of the oldest open transaction in the ledger database (0 = none), with its application and state',
+    ['application_name', 'state'],
+    (g, s) => {
+      const a = s.db?.activity;
+      if (a) g.set({ application_name: a.oldestApplication, state: a.oldestState }, a.oldestTransactionSeconds);
+    },
+  );
+  gauge('ledger_db_lock_waiters', 'Sessions in the ledger database waiting for a lock right now', [], (g, s) => {
+    if (s.db) g.set(s.db.activity.lockWaiters);
+  });
   gauge('ledger_projector_kafka_lag_messages', 'Kafka messages the projector group has not committed past', ['partition'], (g, s) => {
     for (const p of s.kafka ?? []) g.set({ partition: String(p.partition) }, p.lag);
   });
