@@ -40,5 +40,5 @@ For the first 15 s, the database's view looked healthy: relay-2's session still 
 
 ## What to improve
 
-- relay-2's `Producer connected` came out as a multi-line `{ message: …, fac: 'BINDING' }` block from the Kafka client's default logger, not as a JSON line. ([action item 1](README.md#action-items-one-pr-each))
-- Recovery recorded as 778 s after the break measures when the check was run. ([action item 2](README.md#action-items-one-pr-each))
+- relay-2's `Producer connected` came out as a multi-line `{ message: …, fac: 'BINDING' }` block from the Kafka client's default logger, not as a JSON line. ([action item 1](README.md#fix-list-both-games))
+- Recovery recorded as 778 s after the break measures when the check was run. ([action item 2](README.md#fix-list-both-games))

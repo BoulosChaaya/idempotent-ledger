@@ -38,5 +38,5 @@ TargetDown on `relay-2:9464`, and Relays live dropping to `2`. Partitions owned 
 
 ## What to improve
 
-- The guide's `--since 5m` missed the ownership lines when the step was reached later. `--since 30m` found them. ([action item 4](README.md#action-items-one-pr-each))
-- The game script recorded recovery as 1080 s after the break, which is when the check was run, not when relay-2 was back. ([action item 2](README.md#action-items-one-pr-each))
+- The guide's `--since 5m` missed the ownership lines when the step was reached later. `--since 30m` found them. ([action item 4](README.md#fix-list-both-games))
+- The game script recorded recovery as 1080 s after the break, which is when the check was run, not when relay-2 was back. ([action item 2](README.md#fix-list-both-games))
