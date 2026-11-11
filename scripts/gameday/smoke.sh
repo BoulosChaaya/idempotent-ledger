@@ -7,7 +7,10 @@
 #
 #   ./scripts/gameday/smoke.sh            all six rounds
 #   ROUNDS="1" ./scripts/gameday/smoke.sh one round
-#   HOLD_S=120                            how long each fault stays in (seconds)
+#   HOLD_S=120                            how long rounds 3, 4 and 5 keep their fault in:
+#                                         their slowest alerts need ~95 s (ProjectionLagging,
+#                                         TransfersRetryable)
+#   HOLD_SHORT_S=45                       rounds 1, 2 and 6: nothing there takes over ~30 s
 #
 # Results: gameday-runs/<run>/smoke.txt, plus the usual audit evidence.
 set -euo pipefail
@@ -15,6 +18,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 ROUNDS=${ROUNDS:-"1 2 3 4 5 6"}
 HOLD_S=${HOLD_S:-120}
+HOLD_SHORT_S=${HOLD_SHORT_S:-45}
 G=./scripts/gameday/gameday.sh
 PROM=http://127.0.0.1:9090
 JAEGER=http://127.0.0.1:16686
@@ -118,21 +122,22 @@ for r in $ROUNDS; do
   say "== round $r"
   $G break "$r" | tail -1
   T0=$(date +%s)
+  case $r in 1|2|6) HOLD=$HOLD_SHORT_S ;; *) HOLD=$HOLD_S ;; esac
   case $r in
-    1) say "  broken: docker compose kill relay-2; watching ${HOLD_S}s"
-       watch_signals "$HOLD_S" "$T0"
+    1) say "  broken: docker compose kill relay-2; watching ${HOLD}s"
+       watch_signals "$HOLD" "$T0"
        say "  relay log lines since the break: ownership $(relay_log_count ownership "$T0")"
        say "  example: $(relay_log_sample ownership "$T0")"
        FIX="docker compose start relay-2" ;;
-    2) say "  broken: docker compose pause relay-2; watching ${HOLD_S}s"
-       watch_signals "$HOLD_S" "$T0"
+    2) say "  broken: docker compose pause relay-2; watching ${HOLD}s"
+       watch_signals "$HOLD" "$T0"
        say "  oldest unsent row, max during the round: $(prom_value "max_over_time(max(ledger_outbox_oldest_unsent_age_seconds)[$(since "$T0")s:5s])")s"
        say "  relays live (membership locks), min during the round: $(prom_value "min_over_time(ledger_relays_live[$(since "$T0")s:5s])")"
        say "  postgres log, idle-session timeouts since the break: $(docker compose logs --no-color --since "$T0" postgres 2>/dev/null | grep -c 'idle-session timeout' || true)"
        say "  example: $(docker compose logs --no-color --since "$T0" postgres 2>/dev/null | grep 'idle-session timeout' | head -1 | cut -c1-300 || true)"
        FIX="docker compose unpause relay-2" ;;
-    3) say "  broken: docker compose stop redpanda; watching ${HOLD_S}s"
-       watch_signals "$HOLD_S" "$T0"
+    3) say "  broken: docker compose stop redpanda; watching ${HOLD}s"
+       watch_signals "$HOLD" "$T0"
        say "  relay publish_failed log lines during the outage: $(relay_log_count publish_failed "$T0")"
        say "  example: $(relay_log_sample publish_failed "$T0")"
        say "  projector log lines during the outage: $(docker compose logs --no-color --since "$T0" projector 2>/dev/null | wc -l)"
@@ -141,20 +146,20 @@ for r in $ROUNDS; do
        say "  outbox unsent at the end of the outage: $(psql_q "SELECT COUNT(*) FROM outbox WHERE sent_at IS NULL")"
        say "  API outcomes during the outage (rate/s): created $(prom_value "sum(rate(ledger_transfer_requests_total{outcome=\"created\",replayed=\"false\"}[1m]))"), retryable $(prom_value "sum(rate(ledger_transfer_requests_total{outcome=\"retryable\"}[1m])) or vector(0)")"
        FIX="docker compose start redpanda" ;;
-    4) say "  broken: docker compose stop projector; watching ${HOLD_S}s"
+    4) say "  broken: docker compose stop projector; watching ${HOLD}s"
        DUP0=$(projector_counter duplicate)
        say "  projector's last log lines:"
        docker compose logs --no-color --tail 3 projector 2>/dev/null | cut -c1-200 | sed 's/^/    /' | tee -a "$REPORT" || true
-       watch_signals "$HOLD_S" "$T0"
+       watch_signals "$HOLD" "$T0"
        say "  Kafka lag (messages not consumed) at the end: $(prom_value 'sum(ledger_projector_kafka_lag_messages)')"
        say "  projection lag (entries) at the end: $(prom_value 'ledger_projection_lag_entries')"
        say "  outbox unsent at the end: $(psql_q "SELECT COUNT(*) FROM outbox WHERE sent_at IS NULL")"
        say "  events published per second (all relays, 1m): $(prom_value 'sum(rate(relay_events_published_total[1m]))')"
        say "  operator page: $(operator_tiles)"
        FIX="docker compose start projector" ;;
-    5) say "  broken: an open transaction holds a row lock on one load account; watching ${HOLD_S}s"
+    5) say "  broken: an open transaction holds a row lock on one load account; watching ${HOLD}s"
        LOADLINE0=$(docker logs --tail 20 ledger-gameday-load 2>&1 | grep 'sent ' | tail -1)
-       watch_signals "$HOLD_S" "$T0"
+       watch_signals "$HOLD" "$T0"
        say "  load progress at the break: ${LOADLINE0#*: }"
        say "  load progress now:          $(docker logs --tail 20 ledger-gameday-load 2>&1 | grep 'sent ' | tail -1 | sed 's/^[^:]*: //')"
        say "  API outcomes (rate/s, 1m): created $(prom_value 'sum(rate(ledger_transfer_requests_total{outcome="created",replayed="false"}[1m])) or vector(0)'), retryable $(prom_value 'sum(rate(ledger_transfer_requests_total{outcome="retryable"}[1m])) or vector(0)')"
@@ -174,8 +179,8 @@ for r in $ROUNDS; do
        say "  Jaeger, API traces with an error span since the break: $(jaeger_error_traces "$T0" ledger-api)"
        say "  operator page: $(operator_tiles)"
        FIX="docker compose exec -T postgres psql -U postgres -d ledger -tAc \"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'ledger' AND state = 'idle in transaction' AND now() - xact_start > interval '10 seconds'\"" ;;
-    6) say "  broken: docker compose stop monitor; watching ${HOLD_S}s"
-       watch_signals "$HOLD_S" "$T0"
+    6) say "  broken: docker compose stop monitor; watching ${HOLD}s"
+       watch_signals "$HOLD" "$T0"
        say "  ledger_* series Prometheus has now: $(prom_value 'count({__name__=~"ledger_.*"}) or vector(0)')"
        say "  monitor_source_up series now: $(prom_value 'count(monitor_source_up) or vector(0)')"
        say "  operator page: $(operator_tiles)"
