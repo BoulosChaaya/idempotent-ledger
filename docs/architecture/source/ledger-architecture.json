@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Idempotent Ledger: money path, event pipeline and observability",
+    "output": "docs/architecture/ledger-architecture.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": { "url": "https://github.com/BoulosChaaya/idempotent-ledger", "provider": "github", "link_mode": "web", "revision": "97a85e53fddaf0ba1feb21fecfa66b1690320ac2" }
+  },
+  "components": [
+    { "id": "client", "type": "external", "label": "Client", "sublabel": "retries, same key", "pos": [40, 40], "size": [130, 64],
+      "sources": [{ "path": "src/ledger/ledger.controller.ts", "line": 54, "end_line": 72 }] },
+    { "id": "api", "type": "backend", "label": "API", "sublabel": "NestJS · Fastify :3000", "pos": [290, 40], "size": [150, 64], "tag": "lock 1 s · stmt 5 s",
+      "sources": [
+        { "path": "src/ledger/ledger.service.ts", "line": 129, "end_line": 169, "label": "one-transaction write path" },
+        { "path": "src/db/session-timeouts.ts", "line": 16, "end_line": 19, "label": "session limits" },
+        { "path": "src/db/transaction.ts", "line": 21, "end_line": 56, "label": "rollback, 503 retryable" }] },
+    { "id": "ledger", "type": "database", "label": "Ledger + outbox", "sublabel": "entries · balances · keys · outbox", "pos": [520, 40], "size": [200, 64],
+      "sources": [
+        { "path": "db/migrations/20261107000001_core_schema.sql", "line": 5, "end_line": 62, "label": "core tables" },
+        { "path": "db/migrations/20261107000003_outbox_events.sql", "line": 31, "end_line": 43, "label": "12 outbox partitions" },
+        { "path": "src/ledger/ledger.service.ts", "line": 260, "end_line": 284, "label": "outbox rows + NOTIFY" }] },
+    { "id": "relays", "type": "backend", "label": "Relays ×3", "sublabel": "4 partitions each", "pos": [820, 40], "size": [150, 64], "tag": "advisory locks",
+      "sources": [
+        { "path": "src/relay/relay.ts", "line": 266, "end_line": 324, "label": "read, publish, fenced mark" },
+        { "path": "src/relay/partitions.ts", "line": 4, "end_line": 12, "label": "12 partitions, fair share" },
+        { "path": "compose.yaml", "line": 120, "end_line": 156, "label": "relay-1..3" }] },
+    { "id": "redpanda", "type": "messagebus", "label": "Redpanda", "sublabel": "ledger.entries · 12 partitions", "pos": [1045, 40], "size": [165, 64],
+      "sources": [
+        { "path": "src/relay/publisher.ts", "line": 80, "end_line": 112, "label": "idempotent producer, key = account" },
+        { "path": "compose.yaml", "line": 47, "end_line": 78, "label": "broker + topic" }] },
+    { "id": "dashboard", "type": "frontend", "label": "Operator page", "sublabel": "Next.js :3002, read-only", "pos": [290, 230], "size": [150, 64],
+      "sources": [
+        { "path": "dashboard/lib/data.ts", "line": 11, "end_line": 24, "label": "API + Prometheus, server side" },
+        { "path": "compose.yaml", "line": 269, "end_line": 292 }] },
+    { "id": "projection", "type": "database", "label": "Projection", "sublabel": "projected_accounts · applied_events", "pos": [520, 230], "size": [200, 64],
+      "sources": [{ "path": "db/migrations/20261107000004_projector.sql", "line": 8, "end_line": 45, "label": "read-model tables" }] },
+    { "id": "projector", "type": "backend", "label": "Projector", "sublabel": "per-account sequence", "pos": [1045, 230], "size": [165, 64], "tag": "commit after DB",
+      "sources": [
+        { "path": "src/projector/projector.ts", "line": 127, "end_line": 216, "label": "batch, then commit offset" },
+        { "path": "src/projector/apply.ts", "line": 74, "end_line": 113, "label": "applied / duplicate / early" }] },
+    { "id": "grafana", "type": "frontend", "label": "Grafana", "sublabel": ":3001, dashboard in git", "pos": [40, 420], "size": [130, 64],
+      "sources": [{ "path": "compose.yaml", "line": 223, "end_line": 256 }] },
+    { "id": "prometheus", "type": "backend", "label": "Prometheus", "sublabel": "rules: 12 alerts", "pos": [290, 420], "size": [150, 64],
+      "sources": [
+        { "path": "observability/prometheus/prometheus.yml", "line": 13, "end_line": 40, "label": "scrape targets" },
+        { "path": "observability/prometheus/alerts.yml", "line": 1, "end_line": 20 }] },
+    { "id": "monitor", "type": "backend", "label": "Monitor", "sublabel": "read-only role + Kafka lag", "pos": [520, 420], "size": [200, 64], "tag": "invariants",
+      "sources": [
+        { "path": "src/monitor/snapshot.ts", "line": 36, "end_line": 92, "label": "reads Postgres" },
+        { "path": "src/monitor/kafka-worker.ts", "line": 49, "end_line": 64, "label": "Kafka lag, child process" },
+        { "path": "src/monitor/main.ts", "line": 70, "end_line": 80 }] },
+    { "id": "jaeger", "type": "backend", "label": "Jaeger", "sublabel": "traces :16686", "pos": [1045, 420], "size": [165, 64],
+      "sources": [
+        { "path": "src/telemetry/tracing.ts", "line": 61, "end_line": 92, "label": "OTLP export, sampled" },
+        { "path": "compose.yaml", "line": 257, "end_line": 268 }] }
+  ],
+  "boundaries": [
+    { "kind": "region", "label": "PostgreSQL 17", "wraps": ["ledger", "projection"] }
+  ],
+  "connections": [
+    { "id": "c-transfer", "from": "client", "to": "api", "label": "POST /transfers", "variant": "emphasis" },
+    { "id": "c-commit", "from": "api", "to": "ledger", "label": "one tx", "variant": "emphasis" },
+    { "id": "c-read", "from": "relays", "to": "ledger", "label": "unsent rows" },
+    { "id": "c-publish", "from": "relays", "to": "redpanda", "label": "publish", "variant": "emphasis" },
+    { "id": "c-consume", "from": "redpanda", "to": "projector", "label": "batches", "variant": "emphasis" },
+    { "id": "c-apply", "from": "projector", "to": "projection", "label": "apply in order", "variant": "emphasis" },
+    { "id": "c-page-api", "from": "dashboard", "to": "api", "label": "lists" },
+    { "id": "c-page-prom", "from": "dashboard", "to": "prometheus", "label": "queries" },
+    { "id": "c-monitor-db", "from": "monitor", "to": "projection", "label": "reads both" },
+    { "id": "c-scrape", "from": "prometheus", "to": "monitor", "label": "scrape" },
+    { "id": "c-grafana", "from": "grafana", "to": "prometheus", "label": "PromQL" },
+    { "id": "c-traces", "from": "projector", "to": "jaeger", "label": "OTLP spans", "variant": "dashed" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "Write path", "items": ["Key claim, locks in id order, entries, balances, outbox rows and the stored response commit together", "Lock wait over 1 s or statement over 5 s: rollback, 503 retryable"] },
+    { "dot": "cyan", "title": "Delivery", "items": ["Each relay reads and marks only partitions whose lock it holds", "Projector commits the Kafka offset after its DB commit; duplicates dropped by sequence"] },
+    { "dot": "amber", "title": "Observability", "items": ["Prometheus also scrapes the API, relays, projector and Redpanda", "API and relays send spans too; trace context rides in the outbox row"] }
+  ]
+}

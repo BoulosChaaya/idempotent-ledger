@@ -1,0 +1,307 @@
+{
+  "schema_version": 1,
+  "diagram_type": "dataflow",
+  "meta": {
+    "title": "Where a transfer's data goes",
+    "output": "docs/architecture/ledger-dataflow.html",
+    "animation": "trace",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/BoulosChaaya/idempotent-ledger",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "97a85e53fddaf0ba1feb21fecfa66b1690320ac2"
+    }
+  },
+  "stages": [
+    {
+      "label": "Accept"
+    },
+    {
+      "label": "Postgres, one transaction"
+    },
+    {
+      "label": "Publish"
+    },
+    {
+      "label": "Stream"
+    },
+    {
+      "label": "Project + watch"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "api",
+      "type": "backend",
+      "label": "API",
+      "sublabel": "POST /transfers",
+      "stage": 0,
+      "row": 1,
+      "tag": "validates first",
+      "sources": [
+        {
+          "path": "src/ledger/ledger.service.ts",
+          "line": 129,
+          "end_line": 169
+        }
+      ]
+    },
+    {
+      "id": "idem",
+      "type": "security",
+      "label": "idempotency_keys",
+      "sublabel": "key, body hash, answer",
+      "stage": 1,
+      "row": 0,
+      "tag": "replayed",
+      "sources": [
+        {
+          "path": "src/ledger/idempotency.ts",
+          "line": 39,
+          "end_line": 81
+        }
+      ]
+    },
+    {
+      "id": "ledger",
+      "type": "database",
+      "label": "Ledger tables",
+      "sublabel": "transfers, entries, accounts",
+      "stage": 1,
+      "row": 1,
+      "tag": "sum = 0",
+      "sources": [
+        {
+          "path": "db/migrations/20261107000001_core_schema.sql",
+          "line": 5,
+          "end_line": 62
+        }
+      ]
+    },
+    {
+      "id": "outbox",
+      "type": "database",
+      "label": "outbox",
+      "sublabel": "12 partitions",
+      "stage": 1,
+      "row": 2,
+      "tag": "entry.posted",
+      "sources": [
+        {
+          "path": "db/migrations/20261107000003_outbox_events.sql",
+          "line": 31,
+          "end_line": 43
+        },
+        {
+          "path": "src/ledger/ledger.service.ts",
+          "line": 260,
+          "end_line": 284
+        }
+      ]
+    },
+    {
+      "id": "relays",
+      "type": "backend",
+      "label": "Relays \u00d73",
+      "sublabel": "1 owner per partition",
+      "stage": 2,
+      "row": 2,
+      "tag": "fenced mark",
+      "sources": [
+        {
+          "path": "src/relay/relay.ts",
+          "line": 266,
+          "end_line": 324
+        }
+      ]
+    },
+    {
+      "id": "topic",
+      "type": "messagebus",
+      "label": "ledger.entries",
+      "sublabel": "Redpanda",
+      "stage": 3,
+      "row": 2,
+      "tag": "key = account",
+      "sources": [
+        {
+          "path": "src/relay/publisher.ts",
+          "line": 80,
+          "end_line": 112
+        }
+      ]
+    },
+    {
+      "id": "projector",
+      "type": "backend",
+      "label": "Projector",
+      "sublabel": "seq = last + 1",
+      "stage": 4,
+      "row": 2,
+      "tag": "at least once",
+      "sources": [
+        {
+          "path": "src/projector/projector.ts",
+          "line": 127,
+          "end_line": 216
+        },
+        {
+          "path": "src/projector/apply.ts",
+          "line": 44,
+          "end_line": 139
+        }
+      ]
+    },
+    {
+      "id": "projection",
+      "type": "database",
+      "label": "Projection",
+      "sublabel": "balances from events",
+      "stage": 4,
+      "row": 1,
+      "tag": "read model",
+      "sources": [
+        {
+          "path": "db/migrations/20261107000004_projector.sql",
+          "line": 8,
+          "end_line": 45
+        }
+      ]
+    },
+    {
+      "id": "monitor",
+      "type": "backend",
+      "label": "Monitor",
+      "sublabel": "invariants, lag",
+      "stage": 4,
+      "row": 0,
+      "tag": "\u2192 Prometheus",
+      "sources": [
+        {
+          "path": "src/monitor/snapshot.ts",
+          "line": 36,
+          "end_line": 92
+        }
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "from": "api",
+      "to": "idem",
+      "label": "claim key, store answer",
+      "classification": "same transaction",
+      "variant": "security",
+      "fromSide": "top",
+      "toSide": "left",
+      "via": [
+        [
+          100,
+          157
+        ]
+      ],
+      "labelAt": [
+        176,
+        140
+      ]
+    },
+    {
+      "from": "api",
+      "to": "ledger",
+      "label": "2 entries",
+      "classification": "transfer",
+      "variant": "emphasis",
+      "route": "straight",
+      "labelAt": [
+        204,
+        222
+      ]
+    },
+    {
+      "from": "api",
+      "to": "outbox",
+      "label": "1 event per entry",
+      "classification": "trace context",
+      "variant": "emphasis",
+      "fromSide": "bottom",
+      "toSide": "left",
+      "via": [
+        [
+          100,
+          385
+        ]
+      ],
+      "labelAt": [
+        176,
+        402
+      ]
+    },
+    {
+      "from": "outbox",
+      "to": "relays",
+      "label": "unsent rows",
+      "classification": "by partition",
+      "variant": "emphasis",
+      "route": "straight"
+    },
+    {
+      "from": "relays",
+      "to": "topic",
+      "label": "entry.posted",
+      "classification": "idempotent producer",
+      "variant": "emphasis",
+      "route": "straight"
+    },
+    {
+      "from": "topic",
+      "to": "projector",
+      "label": "batches",
+      "classification": "per partition",
+      "variant": "emphasis",
+      "route": "straight"
+    },
+    {
+      "from": "projector",
+      "to": "projection",
+      "label": "balance, last_seq",
+      "classification": "then commit offset",
+      "variant": "emphasis",
+      "route": "vertical-channel"
+    },
+    {
+      "from": "ledger",
+      "to": "monitor",
+      "label": "sums, invariants",
+      "classification": "read-only role",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "The money path",
+      "items": [
+        "Key, money and events commit together, or nothing does",
+        "A retry with the same key gets the stored answer back"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "The event path",
+      "items": [
+        "Events wait in Postgres if Redpanda is down: delay, never loss",
+        "Each account's events stay in order: one partition key, one sequence"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "The watch path",
+      "items": [
+        "The monitor compares ledger and projection and exports the result",
+        "It only reads; nothing in the write path depends on it"
+      ]
+    }
+  ]
+}
