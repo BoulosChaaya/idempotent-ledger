@@ -25,12 +25,31 @@ export type WorkerReply = { id: number; ok: true; lag: KafkaPartitionLag[] } | {
 
 // Consumer lag per Kafka partition: log end offset minus the group's committed
 // offset. A partition the group never committed counts from the log start.
-export async function readKafkaLag(admin: KafkaJS.Admin, topic: string, groupId: string): Promise<KafkaPartitionLag[]> {
+// fetchOffsets for a group the cluster has never seen can crash the process
+// natively (SIGSEGV in librdkafka; upstream confluent-kafka-javascript #374:
+// "segmentation fault on fetchOffsets for unseen groups"). Game day 1 hit it
+// at startup: the monitor asked about the projector's group 31 s before the
+// projector first joined it. So the group's existence is checked first, with
+// listGroups (a different request, ListGroups), and until it exists the lag
+// is computed as for a group with nothing committed: from the start of each
+// partition. The answer is the same; only the crashing call is skipped. Once
+// seen, the group is remembered for this child's life. Fix 6.
+export async function groupExists(admin: KafkaJS.Admin, groupId: string): Promise<boolean> {
+  const { groups } = await admin.listGroups({ timeout: 2_000 });
+  return groups.some((g) => g.groupId === groupId);
+}
+
+export async function readKafkaLag(
+  admin: KafkaJS.Admin,
+  topic: string,
+  groupId: string,
+  groupSeen: boolean,
+): Promise<KafkaPartitionLag[]> {
   const [ends, committed] = await Promise.all([
     // READ_COMMITTED: the same view the projector's consumer has (librdkafka's
     // default isolation), so lag counts only messages it could actually read.
     admin.fetchTopicOffsets(topic, { timeout: 2_000, isolationLevel: KafkaJS.IsolationLevel.READ_COMMITTED }),
-    admin.fetchOffsets({ groupId, topics: [topic], timeout: 2_000 }),
+    groupSeen ? admin.fetchOffsets({ groupId, topics: [topic], timeout: 2_000 }) : Promise.resolve([]),
   ]);
   const byPartition = new Map<number, string>();
   for (const t of committed) {
@@ -71,6 +90,7 @@ async function main(): Promise<void> {
     },
   });
   const admin = kafka.admin();
+  let groupSeen = false;
   let connected: Promise<void> | null = null;
   const ensureConnected = (): Promise<void> => {
     connected ??= admin.connect().catch((err: unknown) => {
@@ -91,7 +111,10 @@ async function main(): Promise<void> {
     // client would look. Ignored unless the parent set the env flag.
     if (process.env.KAFKA_WORKER_TEST_HANG === '1') return;
     ensureConnected()
-      .then(() => readKafkaLag(admin, topic, groupId))
+      .then(async () => {
+        groupSeen ||= await groupExists(admin, groupId);
+        return readKafkaLag(admin, topic, groupId, groupSeen);
+      })
       .then(
         (lag) => send({ id: msg.id, ok: true, lag }),
         (err: unknown) => send({ id: msg.id, ok: false, error: (err as Error).message }),
