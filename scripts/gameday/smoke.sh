@@ -243,6 +243,11 @@ say "  since: $($G since); relay ownership lines from it: $(docker compose logs 
 
 say ""
 rc=0; $G end || rc=$?
+# Fix 3: no round leaves a partition unowned, so PartitionsUnowned in the
+# game's alert list could only be startup leaking into the window.
+if grep -qx PartitionsUnowned "$OUT/alerts-fired.txt" 2>/dev/null; then
+  say "FAILED: PartitionsUnowned in the game's alerts (startup inside the window)"; rc=1
+fi
 echo
 echo "== smoke summary ($REPORT)"
 cat "$REPORT"
