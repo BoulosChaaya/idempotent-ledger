@@ -56,20 +56,17 @@ docker compose logs --since "$(./scripts/gameday/gameday.sh since)" relay-1 | gr
 
 **What is the projector doing?**
 ```bash
-docker compose logs --since "$(./scripts/gameday/gameday.sh since)" projector | tail -5
+docker compose logs --since "$(./scripts/gameday/gameday.sh since)" projector | grep '"event":"kafka_client"' | tail -3
 ```
-**Expected:** the projector is still running, but its log is flooded. Instead of one JSON line per event like the relays, you'll see blocks spread over several lines, each starting with `{`. These come from the Kafka client library's built-in logger, reporting that it can't reach the broker. The first ones look like this:
+**Expected:** the projector is still running. The Kafka client reports that it can't reach the broker, one JSON line per message, like:
 ```
-{
-  message: '[thrd:redpanda:9092/0]: redpanda:9092/0: Disconnected: connection closed by peer: receive 0 after POLLIN (after 324523ms in state UP)',
-  fac: 'FAIL',
-  timestamp: 1794261030116,
-  name: 'projector#consumer-1'
-}
+{"t":"…","svc":"projector","event":"kafka_client","level":"error","fac":"FAIL","client":"projector#consumer-1","message":"[thrd:…]: …: Connect to ipv4#…:9092 failed: … (after 0ms in state CONNECT)","repeatedSinceLast":…}
 ```
-Then come reconnect failures, over and over. In two CI runs it printed about 9,800 and 9,900 lines in 2 minutes. The projector itself is fine: it reconnects by itself when the broker is back, and doesn't need restarting.
+- `level` and `fac` come from the client (`FAIL` = a broker connection failed).
+- The same message is written at most once every 30 s. `repeatedSinceLast` says how many identical ones were skipped since the last line.
+- The projector reconnects by itself when the broker is back, and doesn't need restarting.
 
-**This flood is a finding.** Write it down in step 7. Logs that scream during an outage bury the one line that matters, and multi-line blocks break any tool that reads one event per line. Fixing it comes after the game, as its own PR.
+Before fix 1, these came out as multi-line `{ message: '…', fac: 'FAIL', … }` blocks, about 9,900 lines in 2 minutes. The [game 1 incident report](../incidents/GD1-R3-redpanda-down.md) records that.
 
 **Is it stopped?**
 ```bash

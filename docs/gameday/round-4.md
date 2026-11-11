@@ -50,7 +50,7 @@ docker compose ps -a projector
 ```bash
 docker compose logs --tail 15 projector
 ```
-**Expected:** a JSON line `"event":"shutdown","signal":"SIGTERM"` near the end. The Kafka client's own multi-line `{ message: …, fac: … }` blocks may come after it, as the consumer disconnects.
+**Expected:** a JSON line `"event":"shutdown","signal":"SIGTERM"` near the end. The Kafka client may add a `"event":"kafka_client"` line or two as the consumer disconnects, at warning level or above.
 
 **Where the events are waiting.** The relays kept publishing, so they're in Redpanda, not Postgres:
 ```bash
@@ -64,7 +64,7 @@ docker compose exec postgres psql -U postgres -d ledger -tAc "SELECT COUNT(*) FR
 docker compose start projector
 ```
 **Expected:**
-- The projector connects (a multi-line `Consumer connected` block in its log) and resumes from its last committed offset.
+- The projector logs `"event":"started"` and resumes from its last committed offset.
 - It catches up fast. In CI, 4,550 events were applied within about 9 s, and ProjectionLagging resolved then.
 - TargetDown resolves within about 5 s.
 - Balances return to `in sync`.

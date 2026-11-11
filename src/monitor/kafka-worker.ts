@@ -13,6 +13,18 @@
 // directly with Node's built-in TypeScript type stripping.
 
 import { KafkaJS } from '@confluentinc/kafka-javascript';
+import type { JsonKafkaLogger as JsonKafkaLoggerClass } from '../kafka/json-logger.js';
+
+// This file is also run directly as TypeScript (the tests fork it with Node's
+// own type stripping, no build), where it runs as an ES module and a '.js'
+// import isn't mapped to the '.ts' file next to it; built, it's CommonJS
+// JavaScript. It's always the forked entry point, so process.argv[1] says
+// which, and the one local module is imported with the matching extension.
+async function loadJsonKafkaLogger(): Promise<typeof JsonKafkaLoggerClass> {
+  const ext = (process.argv[1] ?? '').endsWith('.ts') ? '.ts' : '.js';
+  const mod = (await import(`../kafka/json-logger${ext}`)) as typeof import('../kafka/json-logger.js');
+  return mod.JsonKafkaLogger;
+}
 
 export interface KafkaPartitionLag {
   partition: number;
@@ -80,6 +92,7 @@ async function main(): Promise<void> {
     process.exit(2);
   }
 
+  const JsonKafkaLogger = await loadJsonKafkaLogger();
   const kafka = new KafkaJS.Kafka({
     kafkaJS: {
       brokers: brokers.split(','),
@@ -87,6 +100,9 @@ async function main(): Promise<void> {
       connectionTimeout: 3_000,
       authenticationTimeout: 2_000,
       retry: { retries: 1, initialRetryTime: 300, maxRetryTime: 1_000 },
+      // One JSON line per client message, WARN and up, repeats limited (fix 1).
+      logger: new JsonKafkaLogger({ svc: 'monitor', part: 'kafka-worker' }),
+      logLevel: KafkaJS.logLevel.WARN,
     },
   });
   const admin = kafka.admin();
