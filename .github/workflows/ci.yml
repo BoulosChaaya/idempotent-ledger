@@ -4,6 +4,13 @@ on:
   pull_request:
   push:
     branches: [main]
+  # A manual run from the Actions tab, with the slow smokes on.
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Run the chaos, load and game day smokes too
+        type: boolean
+        default: true
 
 # Least privilege: CI only needs to read the code.
 permissions:
@@ -22,6 +29,32 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          # On a pull request this checks out the merge commit; depth 2 brings
+          # its first parent (the base branch), so the next step can diff.
+          fetch-depth: 2
+
+      # The three slow smokes (chaos, k6, game day: ~22 of ~27 minutes) run
+      # only when something they exercise changed. Actions minutes on a
+      # private repo are limited, and a docs-only PR can't change what they
+      # measure. On a push to main they don't run again: the pull request
+      # already ran them on the same merge commit. A manual run decides
+      # with its "full" input. Done with git, not a third-party action.
+      - name: Decide whether the slow smokes run
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          FULL_INPUT: ${{ inputs.full }}
+        run: |
+          case "$EVENT" in
+            workflow_dispatch) heavy="$FULL_INPUT" ;;
+            push) heavy=false ;;
+            *)
+              changed=$(git diff --name-only HEAD^1 HEAD)
+              echo "changed files:"; echo "$changed" | sed 's/^/  /'
+              if echo "$changed" | grep -qvE '^docs/|\.md$'; then heavy=true; else heavy=false; fi ;;
+          esac
+          echo "slow smokes: $heavy"
+          echo "heavy=$heavy" >> "$GITHUB_OUTPUT"
 
       - name: Create .env with throwaway CI passwords
         run: |
@@ -77,6 +110,7 @@ jobs:
       # Proves the chaos harness itself works on Docker before it's used on the
       # laptop. Short runs, CI numbers: the real evidence comes from the laptop.
       - name: Chaos harness smoke (F13 relay dies, observed; F09 Redpanda down 20 s)
+        if: steps.scope.outputs.heavy == 'true'
         env:
           DURATION_S: "50"
           WORKERS: "20"
@@ -86,11 +120,13 @@ jobs:
 
       # Keeps the k6 harness working; CI-runner numbers are not results.
       - name: Load test smoke (k6, 2 short open-model steps, then the audit)
+        if: steps.scope.outputs.heavy == 'true'
         run: RATES="20 40" STEP_S=10 WARMUP_S=5 ./scripts/perf/run.sh
 
       # Plays game day rounds 1-6 unattended and records when each signal
       # appeared, which is what docs/gameday/ tells the player to expect.
-      - name: Game day smoke (rounds 1-6, each fault held 120 s)
+      - name: Game day smoke (rounds 1-6; faults held 45 s in 1, 2, 6 and 120 s in 3, 4, 5)
+        if: steps.scope.outputs.heavy == 'true'
         run: ./scripts/gameday/smoke.sh
 
       - name: Upload chaos evidence
