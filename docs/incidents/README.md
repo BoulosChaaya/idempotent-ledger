@@ -104,20 +104,20 @@ AUDIT PASSED
 
 ## Fix list, both games
 
-One PR each. **Done** items link the PR that fixed them.
+One PR each. **All 13 are done** (Nov 11, 2026); each links the PR that fixed it. Fix 6 removes the trigger of the startup SIGSEGV; the SIGABRT seen as Redpanda came back is still caught by the bulkhead and is reported upstream.
 
 | # | Gap | Seen in | Fix | Status |
 |---|---|---|---|---|
-| 1 | The Kafka client logs through its default logger: multi-line, unstructured blocks, about 9,900 lines in 2 minutes while the broker is down. | GD1 R2, R3 | Give every Kafka client (relay, projector, monitor worker) a logger that writes one JSON line per event, at warn level and above, with repeats rate-limited. | open |
+| 1 | The Kafka client logs through its default logger: multi-line, unstructured blocks, about 9,900 lines in 2 minutes while the broker is down. | GD1 R2, R3 | Give every Kafka client (relay, projector, monitor worker) a logger that writes one JSON line per event, at warn level and above, with repeats rate-limited. | **done**, #54 |
 | 2 | `gameday.sh` recorded recovery only when someone ran a check. | GD1 R1–R3 | A background watcher records NOT green and green again. | **done**, #43 |
-| 3 | The "alerts that fired" window starts 5 s before the load, and catches startup's `PartitionsUnowned`. | GD1 startup | Start the window once 12 partitions are owned. | open |
+| 3 | The "alerts that fired" window starts 5 s before the load, and catches startup's `PartitionsUnowned`. | GD1 startup | Start the window once 12 partitions are owned. | **done**, #51 |
 | 4 | Dig commands used fixed `--since` windows. | GD1 R1 | `gameday.sh since`, and `--since` the break. | **done**, #43 |
-| 5 | One cause raised four alerts in R3, and only two name it. | GD1 R3 | Design note first: Alertmanager inhibition and grouping, and whether to add Alertmanager at all. | open |
-| 6 | The monitor's Kafka child crashed natively twice in game 1: SIGSEGV at startup (22:37:42Z, before the consumer group existed) and SIGABRT as Redpanda came back (23:38:50Z). The bulkhead restarted it both times. | GD1 startup, R3 | Add both, with their triggers, to upstream issue #374. If the startup trigger is confirmed, skip the group-offset read until the group exists. | open |
+| 5 | One cause raised four alerts in R3, and only two name it. | GD1 R3 | Design note first: Alertmanager inhibition and grouping, and whether to add Alertmanager at all. | **done**, #55 |
+| 6 | The monitor's Kafka child crashed natively twice in game 1: SIGSEGV at startup (22:37:42Z, before the consumer group existed) and SIGABRT as Redpanda came back (23:38:50Z). The bulkhead restarted it both times. | GD1 startup, R3 | Add both, with their triggers, to upstream issue #374. If the startup trigger is confirmed, skip the group-offset read until the group exists. | **done**, #56; both crashes reported upstream ([comment](https://github.com/confluentinc/confluent-kafka-javascript/issues/374#issuecomment-6799135065)) |
 | 7 | **No alert when writes stall behind a lock.** For about 5 minutes, transfers on one account waited and timed out, and everything looked green. | GD2 R5 | The monitor exports the oldest open transaction's age and the number of sessions waiting on a lock. Add alerts on both, and on created-transfers dropping to near 0 while the load runs. | **done**, #47 |
 | 8 | **The API doesn't count requests whose client hung up first.** Its 503s after 5 s went to clients gone at 2 s and were never recorded: 0 retryable and 0 5xx while Postgres cancelled 374 statements. | GD2 R5 (and CI) | Count aborted requests by route (Fastify's `onRequestAbort`), so latency and errors include them. | **done**, #48 |
 | 9 | **Lock waits hold a pool connection for the full 5 s statement timeout.** Retries piled up behind the lock (8–9 sessions in CI). | GD2 R5 (and CI) | Give the app role a `lock_timeout` well under `statement_timeout`, so a transfer stuck on a lock fails fast and frees its connection. Measure the effect in a re-run of round 5. | **done**, #46 |
-| 10 | **With the monitor down, every correctness alert is silent**, and the only alert is a `warning` TargetDown. | GD2 R6 | Make TargetDown on the monitor critical, and add `absent()` alerts for the monitor's key series. | open |
-| 11 | `outbox.created_at` is the transaction's start time, so outbox lag includes lock waits before commit. | GD2 R5 | Default it to `clock_timestamp()` (the moment of the insert, which comes after the row locks), or document what the figure measures. | open |
-| 12 | `break` records the break time after the break command finishes, so `--since` misses the first second (the projector's `shutdown` line in R4). | GD2 R4 | Take the time before running the break. | open |
+| 10 | **With the monitor down, every correctness alert is silent**, and the only alert is a `warning` TargetDown. | GD2 R6 | Make TargetDown on the monitor critical, and add `absent()` alerts for the monitor's key series. | **done**, #53 |
+| 11 | `outbox.created_at` is the transaction's start time, so outbox lag includes lock waits before commit. | GD2 R5 | Default it to `clock_timestamp()` (the moment of the insert, which comes after the row locks), or document what the figure measures. | **done**, #52 |
+| 12 | `break` records the break time after the break command finishes, so `--since` misses the first second (the projector's `shutdown` line in R4). | GD2 R4 | Take the time before running the break. | **done**, #50 |
 | 13 | After a broker restart, the monitor's Kafka child could stay alive but stuck, and the Kafka source stayed down (300 s in 1 CI run of 4). | CI smoke R3 | Replace a child after a timed-out read or 3 failed reads. | **done**, #44 |
