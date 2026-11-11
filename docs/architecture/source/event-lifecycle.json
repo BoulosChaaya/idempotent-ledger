@@ -1,0 +1,244 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "Life of one entry.posted event",
+    "output": "docs/architecture/event-lifecycle.html",
+    "animation": "trace",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/BoulosChaaya/idempotent-ledger",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "97a85e53fddaf0ba1feb21fecfa66b1690320ac2"
+    }
+  },
+  "mainPath": [
+    "committed",
+    "unsent",
+    "in_kafka",
+    "applied"
+  ],
+  "states": [
+    {
+      "id": "committed",
+      "type": "start",
+      "label": "Committed",
+      "sublabel": "with the transfer",
+      "tag": "outbox row",
+      "step": "01",
+      "sources": [
+        {
+          "path": "src/ledger/ledger.service.ts",
+          "line": 260,
+          "end_line": 284
+        }
+      ]
+    },
+    {
+      "id": "unsent",
+      "type": "waiting",
+      "label": "Unsent",
+      "sublabel": "sent_at is null",
+      "tag": "in Postgres",
+      "step": "02",
+      "sources": [
+        {
+          "path": "src/relay/relay.ts",
+          "line": 266,
+          "end_line": 278
+        }
+      ]
+    },
+    {
+      "id": "in_kafka",
+      "type": "active",
+      "label": "In Kafka",
+      "sublabel": "acked, then marked",
+      "tag": "ledger.entries",
+      "step": "03",
+      "sources": [
+        {
+          "path": "src/relay/relay.ts",
+          "line": 280,
+          "end_line": 322
+        }
+      ]
+    },
+    {
+      "id": "applied",
+      "type": "success",
+      "label": "Applied",
+      "sublabel": "seq = last + 1",
+      "tag": "projection",
+      "step": "04",
+      "sources": [
+        {
+          "path": "src/projector/apply.ts",
+          "line": 86,
+          "end_line": 138
+        }
+      ]
+    },
+    {
+      "id": "backoff",
+      "type": "waiting",
+      "label": "Backing off",
+      "sublabel": "publish_failed",
+      "tag": "retries",
+      "sources": [
+        {
+          "path": "src/relay/relay.ts",
+          "line": 283,
+          "end_line": 293
+        }
+      ]
+    },
+    {
+      "id": "fenced",
+      "type": "decision",
+      "label": "Fenced",
+      "sublabel": "0 rows marked",
+      "tag": "lost lock",
+      "sources": [
+        {
+          "path": "src/relay/relay.ts",
+          "line": 305,
+          "end_line": 322
+        }
+      ]
+    },
+    {
+      "id": "early",
+      "type": "waiting",
+      "label": "Early",
+      "sublabel": "seq > last + 1",
+      "tag": "skipped",
+      "sources": [
+        {
+          "path": "src/projector/apply.ts",
+          "line": 81,
+          "end_line": 85
+        }
+      ]
+    },
+    {
+      "id": "duplicate",
+      "type": "neutral",
+      "label": "Duplicate",
+      "sublabel": "seq \u2264 last",
+      "tag": "counted",
+      "sources": [
+        {
+          "path": "src/projector/apply.ts",
+          "line": 78,
+          "end_line": 80
+        }
+      ]
+    },
+    {
+      "id": "rejected",
+      "type": "failure",
+      "label": "Rejected",
+      "sublabel": "malformed",
+      "tag": "kept to inspect",
+      "sources": [
+        {
+          "path": "src/projector/apply.ts",
+          "line": 117,
+          "end_line": 125
+        }
+      ]
+    }
+  ],
+  "transitions": [
+    {
+      "from": "committed",
+      "to": "unsent",
+      "label": "COMMIT, NOTIFY"
+    },
+    {
+      "from": "unsent",
+      "to": "in_kafka",
+      "label": "owner publishes",
+      "variant": "emphasis"
+    },
+    {
+      "from": "in_kafka",
+      "to": "applied",
+      "label": "projector batch",
+      "variant": "emphasis"
+    },
+    {
+      "from": "unsent",
+      "to": "backoff",
+      "label": "send failed",
+      "variant": "dashed"
+    },
+    {
+      "from": "backoff",
+      "to": "unsent",
+      "label": "retry"
+    },
+    {
+      "from": "in_kafka",
+      "to": "fenced",
+      "label": "mark without lock",
+      "variant": "security"
+    },
+    {
+      "from": "fenced",
+      "to": "unsent",
+      "label": "new owner resends"
+    },
+    {
+      "from": "in_kafka",
+      "to": "early",
+      "label": "a gap before it",
+      "variant": "dashed"
+    },
+    {
+      "from": "early",
+      "to": "in_kafka",
+      "label": "resent in order"
+    },
+    {
+      "from": "in_kafka",
+      "to": "duplicate",
+      "label": "already applied"
+    },
+    {
+      "from": "in_kafka",
+      "to": "rejected",
+      "label": "can't parse",
+      "variant": "security"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "At least once",
+      "items": [
+        "Fenced and early both end in a resend",
+        "Resends arrive as duplicates, dropped by sequence"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Two clocks",
+      "items": [
+        "Marking sent and applying run independently",
+        "Applied can happen before the row is marked"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Nothing is lost silently",
+      "items": [
+        "Every outcome is counted",
+        "Rejects are kept with their Kafka offset"
+      ]
+    }
+  ]
+}

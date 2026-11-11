@@ -51,7 +51,7 @@ flowchart LR
 | A request stuck behind a lock | `lock_timeout` 1 s and `statement_timeout` 5 s on every API connection. Both answer 503 retryable, with nothing written | [session-timeouts.ts](src/db/session-timeouts.ts) |
 | Seeing all of it | Metrics per process, a read-only monitor for the invariants, alerts that name their likely causes, traces through the outbox, an operator page | [observability design](docs/observability-design.md), [0010](docs/decisions/0010-metrics-client.md)–[0016](docs/decisions/0016-alert-causes.md) |
 
-The full failure design is in [docs/design.md](docs/design.md).
+The full failure design is in [docs/design.md](docs/design.md). Diagrams of the whole system (architecture, one transfer's workflow and sequence, data flow, event lifecycle) are in [docs/architecture/](docs/architecture/README.md).
 
 ## Run it
 
@@ -109,7 +109,7 @@ Errors are `{"error": "<code>", "message": "..."}`:
 | `db/` | role setup and SQL migrations (dbmate) |
 | `observability/` | Prometheus rules, Grafana dashboard, Jaeger config, all in git |
 | `scripts/chaos`, `scripts/perf`, `scripts/gameday` | chaos scenarios with audits, k6 load tests, game day |
-| `docs/` | design, decisions, chaos results, load results, game day guide, incident reports, runbook |
+| `docs/` | design, decisions, architecture diagrams, chaos results, load results, game day guide, incident reports, runbook |
 
 ## Stack
 

@@ -1,0 +1,290 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "One transfer, from request to projected balance",
+    "output": "docs/architecture/transfer-sequence.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/BoulosChaaya/idempotent-ledger",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "97a85e53fddaf0ba1feb21fecfa66b1690320ac2"
+    }
+  },
+  "participants": [
+    {
+      "id": "client",
+      "type": "external",
+      "label": "Client",
+      "sublabel": "retries, same key",
+      "sources": [
+        {
+          "path": "src/ledger/ledger.controller.ts",
+          "line": 54,
+          "end_line": 72
+        }
+      ]
+    },
+    {
+      "id": "api",
+      "type": "backend",
+      "label": "API",
+      "sublabel": "NestJS",
+      "sources": [
+        {
+          "path": "src/ledger/ledger.service.ts",
+          "line": 129,
+          "end_line": 169
+        },
+        {
+          "path": "src/ledger/ledger.service.ts",
+          "line": 173,
+          "end_line": 228
+        }
+      ]
+    },
+    {
+      "id": "pg",
+      "type": "database",
+      "label": "Postgres",
+      "sublabel": "ledger + outbox",
+      "sources": [
+        {
+          "path": "db/migrations/20261107000001_core_schema.sql",
+          "line": 5,
+          "end_line": 62
+        },
+        {
+          "path": "src/db/transaction.ts",
+          "line": 21,
+          "end_line": 56
+        }
+      ]
+    },
+    {
+      "id": "relay",
+      "type": "backend",
+      "label": "Relay",
+      "sublabel": "owns the partition",
+      "sources": [
+        {
+          "path": "src/relay/relay.ts",
+          "line": 266,
+          "end_line": 324
+        }
+      ]
+    },
+    {
+      "id": "rp",
+      "type": "messagebus",
+      "label": "Redpanda",
+      "sublabel": "ledger.entries",
+      "sources": [
+        {
+          "path": "src/relay/publisher.ts",
+          "line": 80,
+          "end_line": 112
+        }
+      ]
+    },
+    {
+      "id": "proj",
+      "type": "backend",
+      "label": "Projector",
+      "sublabel": "per-account seq",
+      "sources": [
+        {
+          "path": "src/projector/projector.ts",
+          "line": 127,
+          "end_line": 216
+        },
+        {
+          "path": "src/projector/apply.ts",
+          "line": 44,
+          "end_line": 139
+        }
+      ]
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 372,
+      "label": "Write: one transaction"
+    },
+    {
+      "from": 382,
+      "to": 552,
+      "label": "Publish"
+    },
+    {
+      "from": 562,
+      "to": 692,
+      "label": "Project"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m-post",
+      "from": "client",
+      "to": "api",
+      "y": 162,
+      "label": "POST /transfers + key",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m-claim",
+      "from": "api",
+      "to": "pg",
+      "y": 192,
+      "label": "BEGIN \u00b7 claim key",
+      "variant": "security"
+    },
+    {
+      "id": "m-lock",
+      "from": "api",
+      "to": "pg",
+      "y": 222,
+      "label": "lock accounts, id order"
+    },
+    {
+      "id": "m-write",
+      "from": "api",
+      "to": "pg",
+      "y": 252,
+      "label": "transfer, entries, balances"
+    },
+    {
+      "id": "m-outbox",
+      "from": "api",
+      "to": "pg",
+      "y": 282,
+      "label": "outbox rows \u00b7 NOTIFY \u00b7 answer",
+      "note": "Rows carry the trace context."
+    },
+    {
+      "id": "m-commit",
+      "from": "pg",
+      "to": "api",
+      "y": 342,
+      "label": "COMMIT ok",
+      "variant": "return"
+    },
+    {
+      "id": "m-201",
+      "from": "api",
+      "to": "client",
+      "y": 364,
+      "label": "201",
+      "variant": "return"
+    },
+    {
+      "id": "m-notify",
+      "from": "pg",
+      "to": "relay",
+      "y": 398,
+      "label": "NOTIFY outbox",
+      "variant": "dashed"
+    },
+    {
+      "id": "m-read",
+      "from": "relay",
+      "to": "pg",
+      "y": 428,
+      "label": "unsent rows of p, lock held"
+    },
+    {
+      "id": "m-send",
+      "from": "relay",
+      "to": "rp",
+      "y": 458,
+      "label": "send batch, key = account",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m-ack",
+      "from": "rp",
+      "to": "relay",
+      "y": 488,
+      "label": "acked",
+      "variant": "return"
+    },
+    {
+      "id": "m-mark",
+      "from": "relay",
+      "to": "pg",
+      "y": 518,
+      "label": "mark sent, lock held",
+      "note": "0 rows marked = fenced: the new owner resends."
+    },
+    {
+      "id": "m-batch",
+      "from": "rp",
+      "to": "proj",
+      "y": 578,
+      "label": "batch",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m-apply",
+      "from": "proj",
+      "to": "pg",
+      "y": 608,
+      "label": "apply seq = last + 1, COMMIT",
+      "note": "Duplicates and early events are counted, not applied."
+    },
+    {
+      "id": "m-offset",
+      "from": "proj",
+      "to": "rp",
+      "y": 668,
+      "label": "commit offset"
+    }
+  ],
+  "activations": [
+    {
+      "participant": "api",
+      "from": 162,
+      "to": 368,
+      "type": "backend"
+    },
+    {
+      "participant": "pg",
+      "from": 188,
+      "to": 346,
+      "type": "database"
+    },
+    {
+      "participant": "relay",
+      "from": 398,
+      "to": 524,
+      "type": "backend"
+    },
+    {
+      "participant": "proj",
+      "from": 578,
+      "to": 672,
+      "type": "backend"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Why the order matters",
+      "items": [
+        "The answer and the events commit with the money, or none of it does",
+        "NOTIFY is delivered only after COMMIT; polling covers a missed one"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "At least once, applied once",
+      "items": [
+        "The offset is committed after the projection's COMMIT",
+        "A crash in between redelivers; the per-account sequence drops repeats"
+      ]
+    }
+  ]
+}
