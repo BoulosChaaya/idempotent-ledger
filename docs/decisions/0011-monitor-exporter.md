@@ -25,3 +25,22 @@
   - The sums over `accounts` grow with the account count. Fine at thousands of accounts. At millions, swap them for a counter maintained in the write path.
 
 References: https://prometheus.io/docs/instrumenting/writing_exporters/ · https://github.com/prometheus-community/postgres_exporter · https://www.postgresql.org/docs/17/ddl-priv.html (column privileges)
+
+## Addendum: open transactions and lock waits (fix 7, game day 2)
+
+Game day 2, round 5 left a `psql` session idle in a transaction, holding a row lock. Writes on that account stopped, and nothing in the monitoring said why: no metric looked at open transactions or lock waits.
+
+- **What the monitor now exports:**
+  - `ledger_db_oldest_transaction_seconds{application_name, state}`: one series, the age of the oldest open transaction in the ledger database and who holds it.
+  - `ledger_db_lock_waiters`: sessions waiting for a lock right now.
+- **How it reads them without seeing other sessions' SQL:** Postgres shows another session's `xact_start`, `state` and wait columns only to roles with `pg_read_all_stats`. That role would also let the monitor read every session's SQL text, which can hold literal values. So instead:
+  - a `SECURITY DEFINER` function, `monitor_db_activity()` (migration 0008), runs as a dedicated `NOLOGIN` role, `ledger_stats`, that has `pg_read_all_stats`
+  - the function returns only the numbers above
+  - its `search_path` is pinned
+  - only `ledger_monitor` may execute it
+
+  The migrator is a member of `ledger_stats` so the migration can create the function as that role. That's created in `db/init/00-roles.sh`, so a fresh volume is needed (`docker compose down -v`), as with every role change.
+- **`application_name` is set by the client**, so the function cuts it to 32 characters. There is only ever one series, so a client can't inflate the metric's cardinality.
+- **Alerts:**
+  - `WritesBlockedByOpenTransaction` (critical): a transaction open more than 10 s, while sessions waited on a lock at some sample in the last 30 s, for 10 s. It names the holder's application and state.
+  - `LongOpenTransaction` (warning): any transaction open more than 2 minutes.
