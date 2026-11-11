@@ -43,12 +43,14 @@ export class JsonKafkaLogger implements KafkaJS.Logger {
   private readonly now: () => number;
   private readonly write: (line: string) => void;
 
-  // base: the fields every line of this service starts with, e.g.
+  // The fields every line of this service starts with, e.g.
   // { relay: 'relay-1' } or { svc: 'projector' }.
-  constructor(
-    private readonly base: Record<string, string>,
-    opts: JsonKafkaLoggerOptions = {},
-  ) {
+  private readonly base: Record<string, string>;
+
+  // Plain fields, no TypeScript parameter properties: the monitor's Kafka
+  // worker also runs this file under Node's type stripping, which rejects them.
+  constructor(base: Record<string, string>, opts: JsonKafkaLoggerOptions = {}) {
+    this.base = base;
     this.repeatWindowMs = opts.repeatWindowMs ?? 30_000;
     this.maxKeys = opts.maxKeys ?? 100;
     this.now = opts.now ?? Date.now;
