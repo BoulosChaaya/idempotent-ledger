@@ -36,7 +36,7 @@ async function knownMetrics(): Promise<Set<string>> {
 const PROMQL = new Set([
   'sum', 'min', 'max', 'avg', 'count', 'by', 'without', 'on', 'ignoring', 'group_left', 'group_right',
   'rate', 'irate', 'increase', 'histogram_quantile', 'max_over_time', 'min_over_time', 'avg_over_time',
-  'vector', 'or', 'and', 'unless', 'abs', 'clamp_min', 'clamp_max', 'humanize', 'humanizeDuration',
+  'vector', 'or', 'and', 'unless', 'abs', 'absent', 'clamp_min', 'clamp_max', 'humanize', 'humanizeDuration',
 ]);
 
 // Metric names in a PromQL expression: drop label matchers {…}, grouping
