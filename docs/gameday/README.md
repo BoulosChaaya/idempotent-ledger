@@ -135,7 +135,7 @@ Spend two minutes looking at the healthy state in each tab before round 1.
 | 3 | Redpanda (Kafka) stops | No. Writes keep working, but nothing is delivered until it's back. | [round-3.md](round-3.md) |
 | 4 | The projector stops | No. Events wait in Redpanda, and the projection stops moving. | [round-4.md](round-4.md) |
 | 5 | A forgotten transaction holds a row lock | No. Writes almost stop. WritesBlockedByOpenTransaction names the holder at 26–29 s. | [round-5.md](round-5.md) |
-| 6 | The monitor stops | No. The ledger is fine, but most dashboards and alerts go blind. | [round-6.md](round-6.md) |
+| 6 | The monitor stops | No. The ledger is fine, but most dashboards and alerts go blind. CorrectnessChecksBlind (critical) says so at about 35 s. | [round-6.md](round-6.md) |
 
 Rounds 1–3 were game 1 ([incident reports](../incidents/README.md)). Rounds 4–6 are game 2: `break 4`, `break 5`, `break 6` in one game.
 
