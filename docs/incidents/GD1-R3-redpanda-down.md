@@ -39,5 +39,5 @@ Four alerts for one cause. Only two of them name it: **TargetDown** on `redpanda
 
 ## What to improve
 
-- **Log flood.** The Kafka client's default logger printed multi-line blocks over and over: about 9,900 lines in 2 minutes in CI. That buries the useful lines and breaks one-event-per-line log tools. ([action item 1](README.md#action-items-one-pr-each))
-- **One cause, four alerts.** ([action item 5](README.md#action-items-one-pr-each))
+- **Log flood.** The Kafka client's default logger printed multi-line blocks over and over: about 9,900 lines in 2 minutes in CI. That buries the useful lines and breaks one-event-per-line log tools. ([action item 1](README.md#fix-list-both-games))
+- **One cause, four alerts.** ([action item 5](README.md#fix-list-both-games))
