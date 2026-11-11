@@ -30,6 +30,21 @@ groups:
         annotations:
           summary: "Projector recorded new balance mismatches in the last 5 minutes"
 
+      # Game day 2, round 6 (fix 10): every rule in this group, and most of
+      # the pipeline group, reads series the monitor exports. With the
+      # monitor down, or unable to read Postgres (it drops those series
+      # rather than repeat stale values, decision 0011), they're simply
+      # false: money could stop adding up and nothing would say so. This
+      # fires when the I1 series is missing, which is exactly "the
+      # correctness checks have no data". Critical, unlike TargetDown,
+      # because what's lost is the ability to see a correctness failure.
+      - alert: CorrectnessChecksBlind
+        expr: absent(ledger_balance_sum_cents)
+        for: 30s
+        labels: { severity: critical }
+        annotations:
+          summary: "No data for the ledger's correctness checks: the monitor is down or can't read Postgres, so I1, A8 and balance-mismatch alerts can't fire"
+
   - name: ledger-pipeline
     rules:
       # F07, F13, F16: partitions without an owner aren't being published.
