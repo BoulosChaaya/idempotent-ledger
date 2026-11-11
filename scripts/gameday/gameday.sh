@@ -216,6 +216,10 @@ case "$CMD" in
     fi
     echo "Checking green before breaking anything..."
     if ! green_check; then echo "Not green. A round starts only from green."; exit 1; fi
+    # The break's time is taken before the break runs: a stop waits for the
+    # service to exit, and what it logs on the way out (the projector's
+    # "shutdown", round 4) belongs to the round, so --since must include it.
+    T_BREAK=$(date +%s)
     case "$n" in
       1) docker compose kill relay-2 >/dev/null 2>&1 ;;
       2) docker compose pause relay-2 >/dev/null 2>&1 ;;
@@ -230,7 +234,7 @@ case "$CMD" in
            "(echo 'BEGIN; SELECT id FROM accounts WHERE id = $acct FOR UPDATE;'; sleep 7200) | psql -U postgres -d ledger -q" ;;
       6) docker compose stop monitor >/dev/null 2>&1 ;;
     esac
-    ROUND=$n; ROUND_T0=$(date +%s); LAST_BREAK_T0=$ROUND_T0; save_state
+    ROUND=$n; ROUND_T0=$T_BREAK; LAST_BREAK_T0=$ROUND_T0; save_state
     record "round $n: broken"
     watch_round "$n" "$ROUND_T0" > /dev/null 2>&1 &
     echo
