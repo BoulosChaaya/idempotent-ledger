@@ -69,12 +69,26 @@ start_observability() {
 # Which alerts fired at any point while the load ran, read back from Prometheus
 # (the ALERTS series it keeps for every pending/firing rule). Evidence for
 # "the dashboards would have told you", saved next to the audit.
+# No alert firing or pending, as Prometheus sees it. Used before the load
+# starts, so the alert list a run reports starts from quiet (fix 3): the
+# monitor is up ~30 s before the relays, so PartitionsUnowned is pending at
+# startup and can fire just as they take their partitions (game day 1).
+alerts_quiet() {
+  [ "$(curl -sS --max-time 5 --get --data-urlencode 'query=count(ALERTS) or vector(0)' \
+        http://127.0.0.1:9090/api/v1/query 2>/dev/null |
+      node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).data.result[0].value[1])}catch{console.log("?")}})')" = 0 ]
+}
+
+wait_alerts_quiet() {
+  [ "${OBSERVE:-0}" = 1 ] || return 0
+  wait_until "no alerts firing or pending before the load" 120 alerts_quiet
+}
+
 observed_alerts() {
   [ "${OBSERVE:-0}" = 1 ] || return 0
-  # From the load's start, not the stack's: relays and projector start a few
-  # seconds after Prometheus, and their brief "down" before that isn't the
-  # scenario's fault.
-  local window=$(( $(date +%s) - ${LOAD_T0:-$(date +%s)} + 5 ))
+  # From the load's start, which comes after wait_alerts_quiet: anything in
+  # this list fired during the scenario, not during startup.
+  local window=$(( $(date +%s) - ${LOAD_T0:-$(date +%s)} ))
   log "alerts that fired during the load (Prometheus)"
   curl -sS --get --data-urlencode "query=max by (alertname) (max_over_time(ALERTS{alertstate=\"firing\"}[${window}s]))" \
     http://127.0.0.1:9090/api/v1/query 2>/dev/null |
@@ -121,6 +135,7 @@ stop_sampler() { touch "$OUT/sampler.stop"; wait "${SAMPLER_PID:-}" 2>/dev/null 
 # Load in the background; the scenario injects its fault while it runs.
 # Extra env (WORKERS, DURATION_S, TIMEOUT_MS, DUPES_IN_FLIGHT…) passes through.
 start_load() {
+  wait_alerts_quiet
   log "start load: ${WORKERS:-50} workers × ${DURATION_S:-60}s"
   docker compose --profile chaos run --rm \
     -e RUN_ID="$RUN_ID" -e WORKERS="${WORKERS:-50}" -e DURATION_S="${DURATION_S:-60}" \

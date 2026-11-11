@@ -179,6 +179,7 @@ case "$CMD" in
     docker rm -f "$LOAD_CONTAINER" >/dev/null 2>&1 || true
     fresh_stack; start_pipeline; mark_baseline
     start_sampler >/dev/null 2>&1   # A8, read by the audit at the end
+    wait_alerts_quiet
     log "start load: 4 clients, ~20 transfers/s, until you run 'end' (3 h at most)"
     docker compose --profile chaos run -d --name "$LOAD_CONTAINER" \
       -e RUN_ID="$RUN_ID" -e WORKERS=4 -e PACE_MS=200 -e DURATION_S=10800 \
