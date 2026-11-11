@@ -1,11 +1,12 @@
 import pg from 'pg';
 import { LedgerService, type Transfer, type TransferCommand } from '../src/ledger/ledger.service.js';
+import { DB_SESSION_TIMEOUTS } from '../src/db/session-timeouts.js';
 
 export function testPool(max = 10): pg.Pool {
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) throw new Error('DATABASE_URL must point at the ledger DB as ledger_app');
   // Same timeouts as the app (src/db/db.module.ts), so tests see real behaviour.
-  return new pg.Pool({ connectionString, max, connectionTimeoutMillis: 2_000, statement_timeout: 5_000 });
+  return new pg.Pool({ connectionString, max, connectionTimeoutMillis: 2_000, ...DB_SESSION_TIMEOUTS });
 }
 
 export const newKey = (): string => `test-${crypto.randomUUID()}`;

@@ -1,5 +1,6 @@
 import { Global, Inject, Module, type OnApplicationShutdown } from '@nestjs/common';
 import { Pool } from 'pg';
+import { DB_SESSION_TIMEOUTS } from './session-timeouts.js';
 import { loadConfig } from '../config.js';
 
 // Injection token for the shared pool. A symbol avoids string collisions.
@@ -20,8 +21,8 @@ export const PG_POOL = Symbol('PG_POOL');
           max: config.dbPoolMax,
           connectionTimeoutMillis: config.dbPoolAcquireTimeoutMs,
           idleTimeoutMillis: 30_000,
-          // Kill any single statement that runs away (e.g. waiting on a lock).
-          statement_timeout: 5_000,
+          // Statement and lock-wait limits (session-timeouts.ts says why).
+          ...DB_SESSION_TIMEOUTS,
           application_name: 'ledger-api',
         });
       },

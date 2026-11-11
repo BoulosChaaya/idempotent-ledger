@@ -4,7 +4,9 @@
 **Heals by itself?** No. Postgres never ends a transaction on its own here, so the lock is held until that session ends.
 **Where this comes from:** no chaos scenario covered it. This is the first time the system meets it.
 
-**This round is different from the others.** Every service stays up, and **no alert fires**. Hold it for at least 2 minutes before fixing, and pay attention to what each tab does *not* tell you.
+**This round is different from the others.** Every service stays up, and the system's own alerting sees very little of it. Hold it for at least 2 minutes before fixing, and pay attention to what each tab does *not* tell you.
+
+**What changed since game 2:** in game 2, a transfer waiting on the lock held its connection for the full 5 s `statement_timeout`, and **no alert fired at all**. The API now has a 1 s `lock_timeout` (fix 9, `src/db/session-timeouts.ts`), so the same wait now ends after 1 s. This page describes the round with that fix, from CI. The [game 2 incident report](../incidents/GD2-R5-forgotten-lock.md) records how it looked before.
 
 ---
 
@@ -26,20 +28,19 @@
 
 Here is what happens, then what each tab shows (CI numbers).
 
-**What's happening underneath:** a transfer that touches the locked account waits for the lock. After 5 s the API's `statement_timeout` cancels it and it answers `503`. But the load's clients give up after **2 s** and retry with the same key. Each retry waits again, so each client stays stuck on the one transfer it's trying to make. Within seconds, all four clients are stuck on the locked account. In CI the load completed **69 transfers in 2 minutes**, against about 2,400 normally.
+**What's happening underneath:** a transfer that touches the locked account waits for the lock. After **1 s** the API's `lock_timeout` cancels the wait, and it answers `503` (retryable: nothing written). The client retries with the same key, waits on the lock again, and gets another `503`. So each client stays stuck on the one transfer it's trying to make, and within seconds all four are stuck on the locked account. **Writes still nearly stop:** in CI the load completed **83 transfers in 2 minutes**, against about 2,400 normally. The lock timeout makes the stall fail fast and visibly. It doesn't remove the stall: only ending the forgotten session does.
 
-| Where | What you'll see |
+| Where | What you'll see (CI) |
 |---|---|
-| **Operator page** | Everything green: Ledger sum `0.00`, **Firing alerts `0`**, Partitions owned `12 / 12`, lags `0`. Write → projected p95 says `idle`, the only hint: nothing is being written. |
-| **Alerts tab** | Every rule Inactive. |
-| Grafana → API → **Transfers by outcome** | The `created` line falls to about 0, and **no `retryable` line appears**. |
-| Grafana → API → **POST /transfers latency** and **HTTP errors by route** | Latency looks fine, and there are no 5xx errors. |
-| Grafana → API → **DB pool** | `total` reaches 10, the pool's maximum. Most of those connections are waiting on Postgres. |
-| Terminal: `gameday.sh status` | **`NO   longest open transaction: …s`**, growing by 1 s every second. On the load line, `sent` barely moves while `retries {"timeout":…}` climbs. |
+| Grafana → API → **Transfers by outcome** | `created` falls to 0, and a **`retryable`** line appears at about 1.7/s. |
+| Grafana → API → **HTTP errors by route** | 5xx on `/transfers` at about 1.7/s. |
+| Grafana → API → **POST /transfers latency** | p50 about 1.7 s, p99 about 2.5 s: requests are waiting for the lock timeout. |
+| Grafana → API → **DB pool** | `total` up to about 6, and none waiting for a connection. Connections are freed every second instead of held for 5. |
+| **Alerts tab** | **TransfersRetryable** Firing at about 68 s (its rule: over 1 retryable answer per second, averaged over a minute, held for 30 s). It's the only alert. |
+| **Operator page** | **Firing alerts `1`**. Everything else green: lags `0`, Partitions owned `12 / 12`. Write → projected p95 says `idle`: nothing is being written. |
+| Terminal: `gameday.sh status` | **`NO   longest open transaction: …s`**, growing by 1 s every second. On the load line, `sent` barely moves while `retries {"503":…}` climbs. |
 
-**Why the API's metrics show nothing:** the API records each request when its response finishes sending (Fastify's `onResponse` hook). The 503s came after 5 s, to clients that had hung up at 2 s, so there was no one to send them to, and none were counted. In CI the API recorded **0** `retryable` and **0** 5xx, while Postgres cancelled **158** statements.
-
-So the API looked healthy, the alerts were silent, and writes were close to zero. The only signals were the green check's open-transaction line, the load's retry count, and the database itself.
+**What the alert does and doesn't say:** TransfersRetryable says the API is turning transfers away. It doesn't say why, and it fires only after about a minute. The open-transaction line in `status` names the cause within 16 s. The database itself has the rest.
 
 ## 4. Dig
 
@@ -51,7 +52,7 @@ docker compose exec postgres psql -U postgres -d ledger -c "SELECT pid, applicat
 ```
 **Expected:**
 - At the top, the oldest: one session with `application_name` **`psql`** and state **`idle in transaction`**, open for minutes. Its query is `SELECT id FROM accounts WHERE id = … FOR UPDATE;`. **Note its `pid`.**
-- Below it, several `ledger-api` sessions in state `active` with `wait_event_type` **`Lock`**: transfers waiting for that row. In CI there were **8** of them.
+- Below it, a few `ledger-api` sessions in state `active` with `wait_event_type` **`Lock`**: transfers waiting for that row, each for at most 1 s. In CI there were **2 to 3** of them at the moment of the snapshot (8 to 9 before the lock timeout).
 
 "Idle in transaction" means the session did something inside a transaction and has done nothing since: it's holding its locks and waiting for a `COMMIT` that never comes.
 
@@ -63,9 +64,9 @@ docker compose exec postgres psql -U postgres -d ledger -c "SELECT pid, pg_block
 
 **What Postgres logged:**
 ```bash
-docker compose logs --since "$(./scripts/gameday/gameday.sh since)" postgres | grep -c 'statement timeout'
+docker compose logs --since "$(./scripts/gameday/gameday.sh since)" postgres | grep -c 'lock timeout'
 ```
-**Expected:** a count that grows each time you run it (158 after 2 minutes in CI). Each one is a line `ERROR:  canceling statement due to statement timeout`: a transfer the API gave up on after 5 s.
+**Expected:** a count that grows each time you run it. Each one is a line `ERROR:  canceling statement due to lock timeout`: a transfer that waited 1 s for the row and gave up. Before the fix, these were `statement timeout` lines after 5 s.
 
 **One request's view (Jaeger tab).** Search:
 - **Service:** `ledger-api`
@@ -73,7 +74,7 @@ docker compose logs --since "$(./scripts/gameday/gameday.sh since)" postgres | g
 - **Lookback:** Last 15 Minutes
 - Find Traces.
 
-**Expected:** traces with red spans (39 in CI). Open one. `pg.query:SELECT ledger` (the `FOR UPDATE`) runs for about 5 s and ends in `canceling statement due to statement timeout`. Retries of the same key show a red `pg.query:INSERT ledger` instead: they waited on the first attempt's idempotency key. Traces are where this round's error is visible from the API's side.
+**Expected:** traces with red spans (41 in CI). Open one. `pg.query:SELECT ledger` (the `FOR UPDATE`) runs for about 1 s and ends in **`canceling statement due to lock timeout`**. Above it, `ledger.transfer` and `POST /transfers` are red too: the 503 the client got.
 
 ## 5. Fix
 
@@ -95,7 +96,7 @@ docker compose exec postgres psql -U postgres -d ledger -c "SELECT pg_terminate_
 ```bash
 ./scripts/gameday/gameday.sh wait-green
 ```
-**Expected:** `GREEN` (31 s after the fix in CI). The load's final line still shows only `201`s.
+**Expected:** `GREEN` (32 s after the fix in CI; TransfersRetryable resolved 26 s after the fix). The load's final line still shows only `201`s.
 
 ## 7. Note
 
@@ -104,4 +105,4 @@ docker compose exec postgres psql -U postgres -d ledger -c "SELECT pg_terminate_
 ./scripts/gameday/gameday.sh note "R5 next time: ..."
 ```
 
-**The question to answer in your notes:** if the green check didn't have its open-transaction line, what would have told you anything was wrong, and how long would it have taken?
+**The question to answer in your notes:** TransfersRetryable fired after about a minute and said *that* transfers were refused, not *why*. What would you want to fire sooner, and name the locked account or the session holding it?
