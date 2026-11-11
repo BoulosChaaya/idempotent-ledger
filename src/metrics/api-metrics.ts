@@ -18,6 +18,11 @@ const TRANSFER_OUTCOME: Record<number, string> = {
   503: 'retryable',
 };
 
+// Status recorded for a request whose client closed the connection before
+// the response was sent (nginx's convention). Not an error the server made:
+// the request may even have committed. It means a client gave up waiting.
+const CLIENT_CLOSED = 499;
+
 @Injectable()
 export class ApiMetrics implements OnModuleInit, OnApplicationShutdown {
   readonly registry: Registry = newRegistry('api');
@@ -72,21 +77,42 @@ export class ApiMetrics implements OnModuleInit, OnApplicationShutdown {
 
   // Runs before Fastify is ready (hooks can't be added after), in the app and
   // in tests alike, so tests exercise the same hook production runs.
+  //
+  // Two ways a request ends, each counted once (fix 8, game day 2 round 5):
+  // - a response that finished sending: onResponse, with its status;
+  // - a client that hung up first: Node's ServerResponse emits 'close' with
+  //   writableFinished still false, and the request is counted as 499.
+  //   onResponse never runs for those (Fastify runs it on the response's
+  //   'finish'), so before this, a 503 sent after the client's own timeout
+  //   was in no metric at all. Not Fastify's onRequestAbort hook: its docs
+  //   (5.12.8, Hooks.md) call abort detection "not completely reliable", and
+  //   it keys on req.aborted, while 'close' + writableFinished is how Node
+  //   itself reports a response that never completed.
   onModuleInit(): void {
     const fastify = this.adapterHost.httpAdapter.getInstance<FastifyInstance>();
+    fastify.addHook('onRequest', async (req, reply) => {
+      reply.raw.once('close', () => {
+        if (!reply.raw.writableFinished) this.observe(req, reply, CLIENT_CLOSED);
+      });
+    });
     fastify.addHook('onResponse', async (req, reply) => this.observe(req, reply));
   }
 
-  private observe(req: FastifyRequest, reply: FastifyReply): void {
+  private readonly counted = new WeakSet<FastifyRequest>();
+
+  private observe(req: FastifyRequest, reply: FastifyReply, statusOverride?: number): void {
+    // Whichever ending is seen first counts; never both.
+    if (this.counted.has(req)) return;
+    this.counted.add(req);
     const route = req.routeOptions.url ?? 'unmatched';
-    const status = reply.statusCode;
+    const status = statusOverride ?? reply.statusCode;
     this.httpDuration.observe(
       { method: req.method, route, status_code: String(status) },
       reply.elapsedTime / 1000,
     );
     if (req.method === 'POST' && route === '/transfers') {
       this.transfers.inc({
-        outcome: TRANSFER_OUTCOME[status] ?? `http_${status}`,
+        outcome: status === CLIENT_CLOSED ? 'client_closed' : (TRANSFER_OUTCOME[status] ?? `http_${status}`),
         replayed: reply.getHeader('idempotent-replayed') === 'true' ? 'true' : 'false',
       });
     }

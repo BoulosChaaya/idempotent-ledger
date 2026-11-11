@@ -33,16 +33,16 @@ Here is what happens, then what each tab shows (CI numbers).
 | Where | What you'll see (CI) |
 |---|---|
 | Grafana → API → **Transfers by outcome** | `created` falls to 0, and a **`retryable`** line appears at about 1.7/s. |
-| Grafana → API → **HTTP errors by route** | 5xx on `/transfers` at about 1.7/s. |
+| Grafana → API → **HTTP errors and client hang-ups by route** | 5xx on `/transfers` at about 1.7/s. |
 | Grafana → API → **POST /transfers latency** | p50 about 1.7 s, p99 about 2.5 s: requests are waiting for the lock timeout. |
 | Grafana → API → **DB pool** | `total` up to about 6, and none waiting for a connection. Connections are freed every second instead of held for 5. |
-| **Alerts tab** | **WritesBlockedByOpenTransaction** (critical) Firing at about 26 s. Its labels name the holder: `application_name="psql"`, `state="idle in transaction"`. Then **TransfersRetryable** at about 70 s (68–72 s in three CI runs). |
+| **Alerts tab** | **WritesBlockedByOpenTransaction** (critical) Firing at 26–29 s (two CI runs). Its labels name the holder: `application_name="psql"`, `state="idle in transaction"`. Then **TransfersRetryable** at about 70 s (65–72 s in four CI runs). |
 | Grafana → Explore, or http://127.0.0.1:9090/query | `ledger_db_oldest_transaction_seconds` climbs 1 s per second, labelled `psql` / `idle in transaction`. `ledger_db_lock_waiters` is above 0 whenever a transfer is waiting for the row, which is most of the time. |
 | **Operator page** | **Firing alerts `1`**, then `2`. Everything else green: lags `0`, Partitions owned `12 / 12`. Write → projected p95 says `idle`: nothing is being written. |
 | Terminal: `gameday.sh status` | **`NO   longest open transaction: …s`**, growing by 1 s every second. On the load line, `sent` barely moves while `retries {"503":…}` climbs. |
 
 **Two alerts, two different questions:**
-- **WritesBlockedByOpenTransaction answers *why*.** Sessions are waiting on a lock, and the oldest open transaction is a `psql` session idle in its transaction. It fires at about 26 s: the transaction is open more than 10 s, a lock waiter is seen, and that has held for 10 s.
+- **WritesBlockedByOpenTransaction answers *why*.** Sessions are waiting on a lock, and the oldest open transaction is a `psql` session idle in its transaction. It fires at 26–29 s: the transaction is open more than 10 s, a lock waiter is seen, and that has held for 10 s.
 - **TransfersRetryable answers *what*.** The API is turning transfers away. It fires about 45 s later, because it averages over a minute.
 
 Neither gives the pid you need for the fix. That's what step 4 is for.
@@ -103,7 +103,7 @@ docker compose exec postgres psql -U postgres -d ledger -c "SELECT pg_terminate_
 ```bash
 ./scripts/gameday/gameday.sh wait-green
 ```
-**Expected:** `GREEN` (33 s after the fix in CI). WritesBlockedByOpenTransaction resolves within about 3 s of the fix, and TransfersRetryable about 26 s after it. The load's final line still shows only `201`s.
+**Expected:** `GREEN` (33 s after the fix in CI). WritesBlockedByOpenTransaction resolves within 3–8 s of the fix, and TransfersRetryable 26–28 s after it (two CI runs). The load's final line still shows only `201`s.
 
 ## 7. Note
 

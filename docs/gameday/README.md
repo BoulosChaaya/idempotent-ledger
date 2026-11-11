@@ -63,7 +63,7 @@ Open these once `up` finishes, and keep them open for the whole game.
 |---|---|
 | **Correctness: these must never change** | Ledger sum (I1), Max owners per partition (A8), New balance mismatches, Partitions owned, Relays live, Firing alerts |
 | **Pipeline: outbox → relays → Redpanda → projector** | Outbox unsent rows per partition, Oldest unsent row age, Partitions owned per relay, Transfer written → balance projected, Projection lag, Projector Kafka lag |
-| **API** | Transfers by outcome, POST /transfers latency, DB pool, HTTP errors by route |
+| **API** | Transfers by outcome, POST /transfers latency, DB pool, HTTP errors and client hang-ups by route |
 | **Relays and projector** | Events published per relay, Relay trouble, Projector events by result, Projector batch time |
 | **Processes** | Scrape targets up, Event loop lag, Resident memory, Monitor sources |
 
@@ -134,7 +134,7 @@ Spend two minutes looking at the healthy state in each tab before round 1.
 | 2 | A relay freezes, its connection still open | **Partly.** Its work moves after about 15 s. The frozen process stays frozen until unpaused. | [round-2.md](round-2.md) |
 | 3 | Redpanda (Kafka) stops | No. Writes keep working, but nothing is delivered until it's back. | [round-3.md](round-3.md) |
 | 4 | The projector stops | No. Events wait in Redpanda, and the projection stops moving. | [round-4.md](round-4.md) |
-| 5 | A forgotten transaction holds a row lock | No. Writes almost stop. WritesBlockedByOpenTransaction names the holder at about 26 s. | [round-5.md](round-5.md) |
+| 5 | A forgotten transaction holds a row lock | No. Writes almost stop. WritesBlockedByOpenTransaction names the holder at 26–29 s. | [round-5.md](round-5.md) |
 | 6 | The monitor stops | No. The ledger is fine, but most dashboards and alerts go blind. | [round-6.md](round-6.md) |
 
 Rounds 1–3 were game 1 ([incident reports](../incidents/README.md)). Rounds 4–6 are game 2: `break 4`, `break 5`, `break 6` in one game.

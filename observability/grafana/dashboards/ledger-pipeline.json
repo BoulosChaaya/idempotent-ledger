@@ -1058,8 +1058,8 @@
     },
     {
       "type": "timeseries",
-      "title": "HTTP errors by route",
-      "description": "5xx responses per second.",
+      "title": "HTTP errors and client hang-ups by route",
+      "description": "5xx: the server failed or shed the request (503 = retryable, nothing written). 499: the client closed the connection before the answer was sent, so it never learned the outcome; it may have committed, and a correct client retries with the same key.",
       "id": 19,
       "datasource": {
         "type": "prometheus",
@@ -1077,7 +1077,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (route, status_code) (rate(http_request_duration_seconds_count{status_code=~\"5..\"}[1m]))",
+          "expr": "sum by (route, status_code) (rate(http_request_duration_seconds_count{status_code=~\"5..|499\"}[1m]))",
           "legendFormat": "{{route}} {{status_code}}",
           "refId": "A"
         }
