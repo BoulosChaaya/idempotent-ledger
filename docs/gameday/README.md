@@ -134,7 +134,7 @@ Spend two minutes looking at the healthy state in each tab before round 1.
 | 2 | A relay freezes, its connection still open | **Partly.** Its work moves after about 15 s. The frozen process stays frozen until unpaused. | [round-2.md](round-2.md) |
 | 3 | Redpanda (Kafka) stops | No. Writes keep working, but nothing is delivered until it's back. | [round-3.md](round-3.md) |
 | 4 | The projector stops | No. Events wait in Redpanda, and the projection stops moving. | [round-4.md](round-4.md) |
-| 5 | A forgotten transaction holds a row lock | No. Writes almost stop, and **no alert fires**. | [round-5.md](round-5.md) |
+| 5 | A forgotten transaction holds a row lock | No. Writes almost stop, and only TransfersRetryable fires, after about a minute. | [round-5.md](round-5.md) |
 | 6 | The monitor stops | No. The ledger is fine, but most dashboards and alerts go blind. | [round-6.md](round-6.md) |
 
 Rounds 1–3 were game 1 ([incident reports](../incidents/README.md)). Rounds 4–6 are game 2: `break 4`, `break 5`, `break 6` in one game.
