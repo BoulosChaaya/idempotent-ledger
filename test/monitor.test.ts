@@ -236,9 +236,30 @@ describe.skipIf(!brokers)('monitor Kafka lag', () => {
         const e = ends.find((x) => x.partition === l.partition)!;
         expect(l.lag).toBe(Number(BigInt(e.high) - BigInt(e.low)));
       }
+      // An unseen group never reaches fetchOffsets (fix 6), so no native crash.
+      expect(reader.restarts).toBe(0);
     } finally {
       await reader.close();
       await admin.disconnect();
     }
   }, 40_000);
+
+  // Fix 6: upstream #374 ("segmentation fault on fetchOffsets for unseen
+  // groups") is intermittent, so this asks about several unseen groups, each
+  // from a fresh child talking to the cluster for the first time: the case
+  // the maintainers reproduced. None may crash.
+  it('asks about groups the cluster has never seen without crashing its child', async () => {
+    for (let i = 0; i < 4; i++) {
+      const reader = new KafkaLagReader({
+        workerPath,
+        env: { ...process.env, KAFKA_GROUP_ID: `never-seen-${newKey()}`, KAFKA_TOPIC: 'ledger.entries' },
+      });
+      try {
+        for (let j = 0; j < 2; j++) await reader.read(10_000).catch(() => undefined);
+        expect(reader.restarts).toBe(0);
+      } finally {
+        await reader.close();
+      }
+    }
+  }, 120_000);
 });
